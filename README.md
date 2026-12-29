@@ -58,3 +58,7 @@ python3 -m pytest tests/   # 或直接 python3 tests/test_novel_check.py 逐个�
 ## License
 
 MIT
+
+## 配套工作流
+
+[长篇小说 AI 协作工作流](docs/writing-workflow.md)：从聊戏开书、本地立档、排卷试章到逐章纪律与交付核查。
