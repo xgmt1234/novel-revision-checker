@@ -67,6 +67,28 @@ NUMBER_TOKEN_RE = re.compile(
 NAME_CANDIDATE_RE = re.compile(
     r"(?:^|[，。！？：；“”「」『』\s])([\u4e00-\u9fff]{2,3})(?=说道|冷笑|低声|问道|笑道|叹道|沉默|转身|抬头|皱眉|盯着|看着|点头|摇头|开口|哼道|喊道|喝道)"
 )
+REL_PARTICIPANT_RE = re.compile(
+    r"([\u4e00-\u9fff]{2,4}?)(?:借给|欠了?|交给|递给|塞给|送给|卖给|还给|退给|输给|嫁给|娶了?|杀了?|救了?|骗了?|害了?|帮了?|告诉|答应|拒绝|盯着|看着|撞上|推开|拦住|扶起|转向|看向)([\u4e00-\u9fff]{2,4})"
+)
+BA_PARTICIPANT_RE = re.compile(
+    r"([\u4e00-\u9fff]{2,4}?)(?:把|将)[^，。！？；：“”\n]{1,10}?(?:借给|交给|递给|塞给|送给|卖给|还给|退给|推给|留给)([\u4e00-\u9fff]{2,4})"
+)
+PREP_PARTICIPANT_RE = re.compile(
+    r"([\u4e00-\u9fff]{2,4}?)(?:向|对|跟|朝|冲|替|被)([\u4e00-\u9fff]{2,4}?)(?:借|欠|要|说|道|问|笑|吼|喊|点头|摇头|低头|道歉|道谢|行礼|出手|动手|骗|杀|救|害|推|拦)"
+)
+NON_NAME_CHARS = set("的了着过地得把被让给对跟与在到替帮朝往将这那哪谁什怎几多少很更最太真好只又也还就便才却但而")
+BENIGN_NEG_RE = re.compile(
+    r"不禁|不由(?:自主|得)?|不错|不少|不过|不但|不仅|不论|不管|不久|不料|不妨|不顾|不觉|不知不觉|"
+    r"好不容易|差不多|说不定|巴不得|恨不得|舍不得|怪不得|怨不得|对不起|了不起|有没有|"
+    r"未来|未时|未央|辛未|癸未|乙未|丁未|己未|"
+    r"淹没|吞没|沉没|覆没|出没|隐没|埋没|湮没|没收|没入|没膝|没顶|"
+    r"别人|别的|别处|别样|告别|离别|分别|道别|辞别|送别|诀别|阔别|久别|"
+    r"特别|个别|级别|类别|性别|差别|区别|鉴别|识别|判别|辨别|别墅|别院|别馆|别业|别针|"
+    r"([\u4e00-\u9fff])不\1|([\u4e00-\u9fff])没\2"
+)
+NEG_TOKEN_RE = re.compile(r"未曾|从未|并非|并不是|没有|没|不|未|别|勿|毫无|并无|绝无")
+TASK_CHOICES = ("proofread", "polish", "rewrite")
+TASK_LABELS = {"proofread": "校对", "polish": "润色", "rewrite": "重写"}
 NAME_STOPWORDS = {
     "他们", "她们", "我们", "你们", "自己", "众人", "大家", "对方", "来人",
     "男人", "女人", "少年", "少女", "老人", "青年", "中年", "掌柜", "小二",
@@ -493,6 +515,237 @@ def compare_style(report: dict, ref_text: str, extra_ai_markers: list = None, ig
     return {"metrics": metrics, "notes": notes}
 
 
+def _has_negation(sent: str) -> bool:
+    cleaned = BENIGN_NEG_RE.sub("", sent)
+    return len(NEG_TOKEN_RE.findall(cleaned)) % 2 == 1
+
+
+def _collect_tracked_entities(original: str, revised: str, keep_terms: list, orig_name_counts: Counter) -> list:
+    seen, out = set(), []
+
+    def _add(tok: str):
+        t = tok.strip()
+        if len(t) >= 2 and t not in NAME_STOPWORDS and t not in seen:
+            seen.add(t)
+            out.append(t)
+
+    def _pick_span(raw: str, from_end: bool):
+        for size in (3, 2):
+            if len(raw) < size:
+                continue
+            cand = raw[-size:] if from_end else raw[:size]
+            if cand in NAME_STOPWORDS or any(ch in NON_NAME_CHARS for ch in cand):
+                continue
+            if cand in revised or original.count(cand) >= 2:
+                _add(cand)
+                return
+
+    for t in (keep_terms or []):
+        if t and t.strip() in original:
+            _add(t)
+    for name, _ in orig_name_counts.most_common():
+        _add(name)
+    masked = NUMBER_TOKEN_RE.sub("#", original)
+    for rx in (REL_PARTICIPANT_RE, BA_PARTICIPANT_RE, PREP_PARTICIPANT_RE):
+        for m in rx.finditer(masked):
+            _pick_span(m.group(1), from_end=True)
+            _pick_span(m.group(2), from_end=False)
+    return out
+
+
+def build_fact_review_pairs(
+    orig_line_sents: list,
+    rev_line_sents: list,
+    original: str,
+    revised: str,
+    *,
+    keep_terms: list,
+    orig_nums: dict,
+    lost_num_keys: list,
+    lost_terms: list,
+    suspected_lost_names: list,
+    orig_name_counts: Counter,
+) -> list:
+    """Locate side-by-side original vs revised sentence pairs for number, entity, order, and negation changes."""
+    entities = _collect_tracked_entities(original, revised, keep_terms, orig_name_counts)
+
+    def _enrich(line_sents):
+        rows = []
+        for ln, s in line_sents:
+            sk = strip_punct(s)
+            if len(sk) < 2:
+                continue
+            nums = set(extract_key_numbers(s).keys())
+            ents = [e for _, e in sorted((s.find(e), e) for e in entities if e in s)]
+            rows.append({
+                "line": ln, "sent": s, "sk": sk, "bg": _bigrams(sk),
+                "nums": nums, "ents": ents, "ent_set": set(ents), "neg": _has_negation(s),
+            })
+        return rows
+
+    o_rows = _enrich(orig_line_sents)
+    r_rows = _enrich(rev_line_sents)
+
+    def _best_match(orow):
+        best_r, best_score, best_sim = None, 0.0, 0.0
+        for rrow in r_rows:
+            s_nums = len(orow["nums"] & rrow["nums"])
+            s_ents = len(orow["ent_set"] & rrow["ent_set"])
+            sim = sentence_similarity(orow["sk"], rrow["sk"], orow["bg"], rrow["bg"], 0.25)
+            reliable = (
+                sim >= 0.42
+                or (s_ents >= 2 and sim >= 0.20)
+                or (s_nums >= 1 and s_ents >= 1)
+                or (s_nums >= 1 and sim >= 0.30)
+                or (s_ents >= 1 and sim >= 0.34)
+            )
+            if not reliable:
+                continue
+            score = sim + 0.25 * min(s_nums, 2) + 0.20 * min(s_ents, 2)
+            if score > best_score:
+                best_r, best_score, best_sim = rrow, score, sim
+        return best_r, best_sim
+
+    pairs, seen_keys = [], set()
+
+    def _emit(kind: str, label: str, orow: dict, rrow, detail: str):
+        key = (kind, orow["line"], rrow["line"] if rrow else 0, detail)
+        if key in seen_keys:
+            return
+        seen_keys.add(key)
+        pairs.append({
+            "kind": kind,
+            "label": label,
+            "orig_line": orow["line"],
+            "rev_line": rrow["line"] if rrow else None,
+            "status": "paired" if rrow else "unlocated",
+            "original": orow["sent"][:100],
+            "revised": rrow["sent"][:100] if rrow else None,
+            "detail": detail,
+        })
+
+    # 1. Missing or altered numbers
+    for nk in lost_num_keys:
+        surface = orig_nums[nk]
+        orow = next((row for row in o_rows if nk in row["nums"]), None)
+        if orow:
+            rrow, _ = _best_match(orow)
+            _emit("number_change", "关键数字缺失或变更", orow, rrow, f"原稿「{surface}」未在改稿保留")
+
+    # 2. Missing required terms or recurring character names
+    for ent in list(lost_terms) + list(suspected_lost_names):
+        orow = next((row for row in o_rows if ent in row["ent_set"] or ent in row["sent"]), None)
+        if orow:
+            rrow, _ = _best_match(orow)
+            _emit("entity_missing", "专名/人物缺失定位", orow, rrow, f"原稿「{ent}」在改稿中未出现")
+
+    # 3. Same-sentence entity order reversal ("谁对谁") and negation flips ("没签变签了")
+    for orow in o_rows:
+        if not orow["ents"] and not orow["nums"] and not orow["neg"]:
+            continue
+        rrow, sim = _best_match(orow)
+        if not rrow or orow["sk"] == rrow["sk"]:
+            continue
+        shared = [e for e in orow["ents"] if e in rrow["ent_set"]]
+        if len(shared) >= 2:
+            r_shared = [e for e in rrow["ents"] if e in set(shared)]
+            if shared[:2] != r_shared[:2]:
+                _emit(
+                    "role_order_swap",
+                    "同句人物次序变化（请复核谁对谁）",
+                    orow,
+                    rrow,
+                    f"「{shared[0]}」与「{shared[1]}」先后次序对调",
+                )
+        if sim >= 0.50 and orow["neg"] != rrow["neg"]:
+            _emit(
+                "negation_flip",
+                "否定词增删变化（请复核语义是否反转）",
+                orow,
+                rrow,
+                "原句含否定词而对应改稿未见" if orow["neg"] else "对应改稿新增否定词",
+            )
+
+    return pairs[:20]
+
+
+def _describe_overlap(effective_rate: float, task: str = "") -> tuple:
+    """Return (objective_overlap_band, task_aware_display_verdict)."""
+    if effective_rate >= 0.5:
+        band = "字面重合 ≥ 50%"
+    elif effective_rate >= 0.25:
+        band = "字面重合 25%–50%"
+    elif effective_rate >= 0.05:
+        band = "字面重合 5%–25%"
+    else:
+        band = "字面重合 < 5%"
+
+    if task == "proofread":
+        disp = "校对保留原句（高重合属正常）" if effective_rate >= 0.5 else "校对改动较大（请确认未误改原意）"
+    elif task == "polish":
+        if effective_rate >= 0.75:
+            disp = "局部微调润色"
+        elif effective_rate >= 0.25:
+            disp = "中度润色改写"
+        else:
+            disp = "大幅润色重排（请核对原意留存）"
+    elif task == "rewrite":
+        if effective_rate >= 0.5:
+            disp = "高重合沿用（未完成实质重写）"
+        elif effective_rate >= 0.25:
+            disp = "轻度改写（仍有较多沿用）"
+        elif effective_rate >= 0.05:
+            disp = "实质重写"
+        else:
+            disp = "大幅重写"
+    else:
+        disp = band
+    return band, disp
+
+
+def build_task_guidance(report: dict, task: str, has_original: bool) -> dict:
+    """Interpret objective metrics through the lens of proofread, polish, or rewrite tasks."""
+    focus = []
+    if report["blocking_issues"]:
+        focus.append(f"先清理 {len(report['blocking_issues'])} 项硬退化阻断（聊天残留/Markdown/漏闭合标点/断章）")
+    if task == "proofread":
+        summary = "校对模式：保留原句与高重合率属正常现象，不以降低重合率为目标。"
+        if has_original:
+            if report.get("lost_numbers") or report.get("lost_terms") or report.get("suspected_lost_names"):
+                focus.append("复核疑似缺失的原稿数字或人物专名，防止校对误删")
+            if report.get("fact_review_pairs"):
+                focus.append(f"并排核对 {len(report['fact_review_pairs'])} 处数字/人物次序/否定词变化")
+        if not focus:
+            focus.append("未见硬格式阻断或明显事实遗漏，可重点通读错别字与标点细节")
+    elif task == "polish":
+        summary = "润色模式：允许保留原有剧情骨架与关键对白，重点看局部表达节奏与事实保真。"
+        if report["intro_body_duplicates"]:
+            focus.append(f"处理 {len(report['intro_body_duplicates'])} 处导语与正文首节重复")
+        if has_original and report.get("fact_review_pairs"):
+            focus.append(f"并排复核 {len(report['fact_review_pairs'])} 处关键数字、专名或否定词变动")
+        if report["formatting_warnings"]:
+            focus.append("留意过长段落或连续一句一段短碎段的节奏呼吸")
+        if report.get("style_comparison") and report["style_comparison"]["notes"]:
+            focus.extend(report["style_comparison"]["notes"])
+        if not focus:
+            focus.append("节奏、版式与原稿事实保持平稳，可按个人语感微调常见表达")
+    else:  # rewrite
+        summary = "重写模式：重点确认高重合段落是否完成了预期改写，同时防止重写改丢设定与因果。"
+        if has_original:
+            rate = report.get("effective_copy_rate", 0.0)
+            if rate >= 0.5:
+                focus.append(f"当前综合重合率 {rate:.1%} 偏高，存在大段沿用或仅换标点合句现象")
+            elif rate >= 0.25:
+                focus.append(f"当前综合重合率 {rate:.1%}，请确认保留段落是否为作者有意锁定的台词或回环")
+            if report.get("fact_review_pairs"):
+                focus.append(f"重写幅度较大时，请逐条核对 {len(report['fact_review_pairs'])} 处数字、专名、人物次序与否定词定位")
+        if report["intro_body_duplicates"]:
+            focus.append(f"消除 {len(report['intro_body_duplicates'])} 处导语与正文首节重复")
+        if not focus:
+            focus.append("字面重合度低且未检出明显数字/专名遗漏，请人工通读确认剧情因果连贯")
+    return {"task": task, "label": TASK_LABELS[task], "summary": summary, "focus": focus}
+
+
 def analyze(
     revised: str,
     original: str = "",
@@ -505,7 +758,10 @@ def analyze(
     keep_terms: list = None,
     wordlist: dict = None,
     style_ref: str = "",
+    task: str = "",
 ) -> dict:
+    if task and task not in TASK_CHOICES:
+        raise ValueError(f"Unsupported task mode: {task}")
     rev_norm = normalize(revised)
     rev_chars = len(rev_norm)
     rev_line_sents = split_sentences_with_lines(revised)
@@ -565,7 +821,8 @@ def analyze(
     if original and original.strip() and rev_chars:
         orig_norm = normalize(original)
         orig_chars = len(orig_norm)
-        orig_sents_list = sentences(original)
+        orig_line_sents = split_sentences_with_lines(original)
+        orig_sents_list = [s for _, s in orig_line_sents]
         orig_sent_set = set(orig_sents_list)
         orig_skels, orig_skel_map = [], {}
         for osent in orig_sents_list:
@@ -603,12 +860,19 @@ def analyze(
         effective_rate = max(sent_copy_rate, ngram_rate)
 
         orig_nums, rev_nums = extract_key_numbers(original), extract_key_numbers(revised)
-        lost_numbers = [orig_nums[k] for k in orig_nums if k not in rev_nums]
+        lost_num_keys = [k for k in orig_nums if k not in rev_nums]
+        lost_numbers = [orig_nums[k] for k in lost_num_keys]
         lost_terms = [t.strip() for t in (keep_terms or []) if t.strip() and original.count(t.strip()) > 0 and revised.count(t.strip()) == 0]
         orig_name_counts = Counter(m.group(1) for m in NAME_CANDIDATE_RE.finditer(original) if m.group(1) not in NAME_STOPWORDS)
         suspected_lost_names = [n for n, c in orig_name_counts.most_common() if c >= 2 and revised.count(n) == 0 and n not in lost_terms]
         orig_dlg = round(sum(len(m) for m in re.findall(r"[“「『](.*?)[”」』]", original, re.S)) / max(orig_chars, 1), 3)
+        fact_pairs = build_fact_review_pairs(
+            orig_line_sents, rev_line_sents, original, revised,
+            keep_terms=keep_terms, orig_nums=orig_nums, lost_num_keys=lost_num_keys,
+            lost_terms=lost_terms, suspected_lost_names=suspected_lost_names, orig_name_counts=orig_name_counts,
+        )
 
+        overlap_band, display_verdict = _describe_overlap(effective_rate, task)
         report.update({
             "original_chars_excl_whitespace": orig_chars,
             "char_change_ratio": round((rev_chars - orig_chars) / max(orig_chars, 1), 3),
@@ -620,6 +884,8 @@ def analyze(
             "near_verbatim_rate": near_rate,
             "ngram_copy_rate": ngram_rate,
             "effective_copy_rate": effective_rate,
+            "overlap_band": overlap_band,
+            "display_verdict": display_verdict,
             "verbatim_matches": [h["sentence"] for h in exact_hits],
             "near_verbatim_matches": near_hits,
             "longest_identical_span_chars": span_len,
@@ -627,6 +893,7 @@ def analyze(
             "lost_numbers": lost_numbers,
             "lost_terms": lost_terms,
             "suspected_lost_names": suspected_lost_names,
+            "fact_review_pairs": fact_pairs,
             "verdict": (
                 "near-copy: not a real revision" if effective_rate >= 0.5 else
                 "light edit" if effective_rate >= 0.25 else
@@ -637,6 +904,9 @@ def analyze(
 
     if style_ref:
         report["style_comparison"] = compare_style(report, style_ref, extra_ai_markers, ignore_ai_markers)
+    if task:
+        report["task"] = task
+        report["task_guidance"] = build_task_guidance(report, task, "effective_copy_rate" in report)
     return report
 
 
@@ -705,18 +975,24 @@ def evaluate_gates(r: dict, has_original: bool, *, min_chars=None, max_verbatim_
 
 
 def format_text_report(r: dict, has_original: bool) -> str:
-    lines = [
+    lines = []
+    if r.get("task_guidance"):
+        tg = r["task_guidance"]
+        lines.append(f"任务视角 [{tg['label']}]: {tg['summary']}")
+        for tip in tg["focus"]:
+            lines.append(f"  > {tip}")
+    lines.extend([
         f"字数（去空白）: {r['chars_excl_whitespace']}",
         f"句子数: {r['sentences']}  平均句长: {r['avg_sentence_chars']}字  句长突发性(CV): {r['sentence_len_cv']} (标准差 {r['sentence_len_std']}字)",
         f"对话占比: {r['dialogue_ratio']:.1%}",
-    ]
+    ])
     if has_original:
         lines.append(f"原文字数: {r['original_chars_excl_whitespace']}  篇幅变化: {r['char_change_ratio']:+.1%}  对话占比变化: {r['dialogue_ratio_delta']:+.1%}")
         lines.append(
             f"与原文逐句相同: {r['verbatim_sentences']}/{r['sentences']} = {r['verbatim_rate']:.1%}"
             f"  近抄/换标点: {r['near_verbatim_sentences']} ({r['near_verbatim_rate']:.1%})"
             f"  6-gram字面覆盖: {r['ngram_copy_rate']:.1%}"
-            f"  综合相似率: {r['effective_copy_rate']:.1%}  → {r['verdict']}"
+            f"  综合相似率: {r['effective_copy_rate']:.1%}  → {r.get('display_verdict', r['verdict'])}"
         )
         snip = f"（「{r['longest_identical_span_snippet']}」)" if r.get("longest_identical_span_snippet") else ""
         lines.append(f"最长连续相同片段: {r['longest_identical_span_chars']}字 {snip}".rstrip())
@@ -729,6 +1005,15 @@ def format_text_report(r: dict, has_original: bool) -> str:
             lines.append("缺失指定专名/术语: " + "、".join(r["lost_terms"]))
         if r["suspected_lost_names"]:
             lines.append("疑似丢失高频人名: " + "、".join(r["suspected_lost_names"][:8]))
+        if r.get("fact_review_pairs"):
+            lines.append(f"关键事实与变更并排复核 ({len(r['fact_review_pairs'])}，请人工核对谁对谁/否定词/因果):")
+            for fp in r["fact_review_pairs"][:10]:
+                rloc = f"改稿L{fp['rev_line']}" if fp["rev_line"] else "改稿待定位"
+                rtxt = fp["revised"] if fp["revised"] else "（未找到可靠对应句，请回看上下文）"
+                lines.append(f"  # [{fp['label']}] 原稿L{fp['orig_line']} ↔ {rloc} ({fp['detail']})")
+                lines.append(f"      原稿: {fp['original']}")
+                lines.append(f"      改稿: {rtxt}")
+        lines.append("复核提醒: 字面重合与数字留存不能证明情节保真，仍需人工复核人物施受关系、否定词与因果。")
     lines.append(f"内部重复句: {len(r['duplicate_sentences'])}")
     for s in r["duplicate_sentences"][:5]:
         lines.append(f"  - {s[:60]}")
@@ -747,9 +1032,9 @@ def format_text_report(r: dict, has_original: bool) -> str:
         lines.append("预告片式收尾: " + "、".join(f"{w}×{c}" for w, c in r["trailer_endings"].items()))
     if r["ai_markers"]:
         top = "、".join(f"{w}×{c}" for w, c in sorted(r["ai_markers"].items(), key=lambda x: -x[1]))
-        lines.append(f"AI腔高频词 ({r['ai_marker_density_per_1k']}/千字): {top}")
+        lines.append(f"常见套话/表达命中 ({r['ai_marker_density_per_1k']}/千字): {top}")
     if r.get("review_hints"):
-        lines.append(f"平台审核词表提示 ({len(r['review_hints'])}，仅提示位置不做删改之外判断):")
+        lines.append(f"词表提示 ({len(r['review_hints'])}，仅提示位置供复核，不代表平台审核结论):")
         for h in r["review_hints"][:10]:
             lines.append(f"  ? L{h['line']} [{h['category']}] {h['term']} → {h['snippet']}")
     if r.get("style_comparison"):
@@ -759,7 +1044,7 @@ def format_text_report(r: dict, has_original: bool) -> str:
             f"风格参照对照: 句长 {m['avg_sentence_chars']['revised']}(Δ{m['avg_sentence_chars']['delta']:+.1f})  "
             f"突发性CV {m['sentence_len_cv']['revised']}(Δ{m['sentence_len_cv']['delta']:+.3f})  "
             f"对话 {m['dialogue_ratio']['revised']:.1%}(Δ{m['dialogue_ratio']['delta']:+.1%})  "
-            f"AI密度 {m['ai_marker_density_per_1k']['revised']}(Δ{m['ai_marker_density_per_1k']['delta']:+.2f})"
+            f"套话密度 {m['ai_marker_density_per_1k']['revised']}(Δ{m['ai_marker_density_per_1k']['delta']:+.2f})"
         )
         for note in sc["notes"]:
             lines.append(f"  ~ {note}")
@@ -771,6 +1056,62 @@ def format_text_report(r: dict, has_original: bool) -> str:
         lines.append(f"版式节奏提示 ({len(r['formatting_warnings'])}):")
         for w in r["formatting_warnings"]:
             lines.append(f"  * [{w['code']}] {'L' + str(w['line']) + ' ' if w['line'] else ''}{w['detail']}")
+    return "\n".join(lines)
+
+
+def _sanitize_gate_code(msg: str) -> str:
+    if "--min-chars" in msg:
+        return "min_chars"
+    if "--max-verbatim-rate" in msg:
+        return "max_verbatim_rate"
+    if "--max-ai-density" in msg:
+        return "max_ai_density"
+    if "硬退化阻断" in msg:
+        return "blocking_issues"
+    if "改稿为空" in msg:
+        return "empty_revised"
+    if "未匹配到唯一原稿" in msg:
+        return "unpaired_original"
+    if "原稿为空" in msg:
+        return "empty_original"
+    return "gate_failed"
+
+
+def build_feedback_summary(items: list, wants_comparison: bool, task: str = "") -> str:
+    """Export a zero-manuscript-leakage diagnostic summary containing only version, rule IDs, positions, and counts."""
+    lines = [
+        "[novel-revision-checker 脱敏反馈摘要]",
+        f"version: {__version__}",
+        "entry: cli",
+        f"mode: {'paired' if wants_comparison else 'standalone'} | task: {task or 'unspecified'} | chapters: {len(items)}",
+        f"passed: {sum(1 for x in items if not x['gate_failures'])}/{len(items)}",
+    ]
+    for idx, item in enumerate(items, 1):
+        r = item["report"]
+        has_cmp = "effective_copy_rate" in r
+        eff = f"{r['effective_copy_rate']:.3f}" if has_cmp else "na"
+        ng = f"{r['ngram_copy_rate']:.3f}" if has_cmp else "na"
+        g_codes = ",".join(_sanitize_gate_code(f) for f in item["gate_failures"]) or "none"
+        b_codes = ",".join(f"{b['code']}@L{b['line']}" for b in r["blocking_issues"][:12]) or "none"
+        w_codes = ",".join(f"{w['code']}@L{w['line']}" for w in r["formatting_warnings"][:12]) or "none"
+        i_locs = ",".join(f"L{h['intro_line']}<->L{h['body_line']}" for h in r["intro_body_duplicates"][:8]) or "none"
+        fp_codes = ",".join(
+            f"{fp['kind']}@L{fp['orig_line']}->{('L' + str(fp['rev_line'])) if fp['rev_line'] else 'unlocated'}"
+            for fp in r.get("fact_review_pairs", [])[:12]
+        ) or "none"
+        hint_locs = ",".join(f"L{h['line']}" for h in r.get("review_hints", [])[:12]) or "none"
+        lines.append(
+            f"ch#{idx}: status={'PASS' if not item['gate_failures'] else 'FAIL'} gates=[{g_codes}] "
+            f"chars={r['chars_excl_whitespace']} sents={r['sentences']} eff={eff} ngram={ng} "
+            f"cv={r['sentence_len_cv']} dlg={r['dialogue_ratio']:.3f} marker_1k={r['ai_marker_density_per_1k']}"
+        )
+        lines.append(
+            f"  rules: blocking=[{b_codes}] warnings=[{w_codes}] intro_dup=[{i_locs}] "
+            f"fact_review=[{fp_codes}] lost_nums={len(r.get('lost_numbers', []))} "
+            f"lost_entities={len(r.get('lost_terms', [])) + len(r.get('suspected_lost_names', []))} "
+            f"wordlist_hits={len(r.get('review_hints', []))}({hint_locs})"
+        )
+    lines.append("privacy: 已去除文件名、路径、正文摘录、角色专名、具体数字与词表命中原词，预览确认后可复制。")
     return "\n".join(lines)
 
 
@@ -820,7 +1161,7 @@ def render_html_report(items: list) -> str:
     rows, sections = [], []
     for idx, item in enumerate(items, 1):
         r, name = item["report"], item["name"]
-        verdict = r.get("verdict", "standalone")
+        verdict = r.get("display_verdict", r.get("verdict", "单稿/未完成对照"))
         rate_txt = f"{r['effective_copy_rate']:.1%}" if "effective_copy_rate" in r else "-"
         badge = '<span class="ok">PASS</span>' if not item["gate_failures"] else '<span class="fail">FAIL</span>'
         rows.append(
@@ -828,6 +1169,11 @@ def render_html_report(items: list) -> str:
             f'<td>{rate_txt}</td><td>{html.escape(verdict)}</td><td>{r["sentence_len_cv"]}</td>'
             f'<td>{r["ai_marker_density_per_1k"]}</td><td>{len(r["blocking_issues"])}</td><td>{badge}</td></tr>'
         )
+        task_html = ""
+        if r.get("task_guidance"):
+            tg = r["task_guidance"]
+            tips = "".join(f"<li>{html.escape(t)}</li>" for t in tg["focus"])
+            task_html = f'<div class="task-box"><b>任务视角 · {html.escape(tg["label"])}</b>：{html.escape(tg["summary"])}<ul>{tips}</ul></div>'
         alerts = []
         for f in item["gate_failures"]:
             alerts.append(f'<li class="fail-li">门禁未过: {html.escape(f)}</li>')
@@ -838,38 +1184,55 @@ def render_html_report(items: list) -> str:
         if r.get("lost_terms") or r.get("suspected_lost_names"):
             alerts.append(f'<li>疑似丢失专名/人名: {html.escape("、".join(r.get("lost_terms", []) + r.get("suspected_lost_names", [])))}</li>')
         for h in r.get("review_hints", [])[:15]:
-            alerts.append(f'<li>审核提示 L{h["line"]} [{html.escape(h["category"])}] {html.escape(h["term"])}: {html.escape(h["snippet"])}</li>')
+            alerts.append(f'<li>词表提示 L{h["line"]} [{html.escape(h["category"])}] {html.escape(h["term"])}: {html.escape(h["snippet"])}</li>')
         alert_html = f'<ul class="alerts">{"".join(alerts)}</ul>' if alerts else '<p class="muted">无阻断或门禁异常。</p>'
+        fact_html = ""
+        if r.get("fact_review_pairs"):
+            frows = []
+            for fp in r["fact_review_pairs"]:
+                rloc = f"L{fp['rev_line']}" if fp["rev_line"] else "待定位"
+                rtxt = html.escape(fp["revised"]) if fp["revised"] else '<span class="muted">未找到可靠对应句，请回看上下文</span>'
+                frows.append(
+                    f'<tr><td><b>{html.escape(fp["label"])}</b><br><span class="muted">{html.escape(fp["detail"])}</span></td>'
+                    f'<td><span class="ln">L{fp["orig_line"]}</span>{html.escape(fp["original"])}</td>'
+                    f'<td><span class="ln">{rloc}</span>{rtxt}</td></tr>'
+                )
+            fact_html = (
+                '<div class="fact-wrap"><h3>关键事实与变更并排复核（人物关系、否定词与因果请人工确认）</h3>'
+                '<table><thead><tr><th>复核类型</th><th>原稿位置与句子</th><th>改稿对应位置与句子</th></tr></thead>'
+                f'<tbody>{"".join(frows)}</tbody></table></div>'
+            )
         sections.append(
-            f'<section id="ch-{idx}" class="card"><h2>{html.escape(name)} {badge}</h2>'
+            f'<section id="ch-{idx}" class="card"><h2>{html.escape(name)} {badge}</h2>{task_html}'
             f'<div class="meta">字数: <b>{r["chars_excl_whitespace"]}</b> | 句长: <b>{r["avg_sentence_chars"]}字</b> | '
             f'突发性CV: <b>{r["sentence_len_cv"]}</b> | 对话: <b>{r["dialogue_ratio"]:.1%}</b> | '
-            f'综合相似率: <b>{rate_txt}</b> ({html.escape(verdict)}) | AI腔: <b>{r["ai_marker_density_per_1k"]}/千字</b></div>'
-            f'{alert_html}<div class="legend"><span class="hl-exact">逐句相同</span> '
+            f'综合相似率: <b>{rate_txt}</b> ({html.escape(verdict)}) | 常见套话密度: <b>{r["ai_marker_density_per_1k"]}/千字</b></div>'
+            f'{alert_html}{fact_html}<div class="legend"><span class="hl-exact">逐句相同</span> '
             f'<span class="hl-near">换标点/高相似近抄</span> <span class="hl-intro">导语重复</span> '
-            f'<mark class="ai">AI腔高频词</mark></div>'
+            f'<mark class="ai">常见表达</mark></div>'
             f'<div class="prose">{_highlight_chapter_html(item["revised_text"], r)}</div></section>'
         )
     css = (
         "body{font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;max-width:980px;margin:24px auto;padding:0 16px;color:#1f2937;background:#f8fafc;line-height:1.75}"
-        "h1{font-size:1.5rem;margin-bottom:4px}.muted{color:#64748b;font-size:.9rem}"
-        "table{width:100%;border-collapse:collapse;background:#fff;margin:14px 0;border-radius:8px;overflow:hidden;box-shadow:0 1px 3px rgba(0,0,0,.06)}"
-        "th,td{padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:left;font-size:.9rem}th{background:#f1f5f9}"
+        "h1{font-size:1.5rem;margin-bottom:4px}h3{font-size:1rem;margin:12px 0 6px}.muted{color:#64748b;font-size:.88rem}"
+        "table{width:100%;border-collapse:collapse;background:#fff;margin:10px 0 14px;border-radius:8px;overflow:hidden;box-shadow:0 1px 3px rgba(0,0,0,.06)}"
+        "th,td{padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:left;font-size:.89rem;vertical-align:top}th{background:#f1f5f9}"
         ".card{background:#fff;border-radius:10px;padding:18px 20px;margin:18px 0;box-shadow:0 1px 4px rgba(0,0,0,.06)}"
         ".meta{background:#f8fafc;padding:10px 12px;border-radius:6px;font-size:.9rem;margin-bottom:10px}"
+        ".task-box{background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;padding:10px 12px;margin-bottom:10px;font-size:.9rem}.task-box ul{margin:4px 0 0;padding-left:20px}"
         ".ok{background:#dcfce7;color:#166534;padding:2px 8px;border-radius:12px;font-size:.8rem;font-weight:600}"
         ".fail{background:#fee2e2;color:#991b1b;padding:2px 8px;border-radius:12px;font-size:.8rem;font-weight:600}"
         ".alerts{margin:8px 0 12px;padding-left:20px;font-size:.9rem}.fail-li{color:#b91c1c;font-weight:500}"
         ".legend{font-size:.82rem;margin:10px 0}.legend span,.legend mark{padding:2px 6px;border-radius:4px;margin-right:6px}"
         ".hl-exact{background:#fecaca;border-bottom:2px solid #dc2626}.hl-near{background:#fed7aa;border-bottom:2px solid #ea580c}"
         ".hl-intro{background:#e9d5ff;border-bottom:2px solid #9333ea}mark.ai{background:#fef08a;padding:0 2px;border-radius:3px}"
-        ".prose p{margin:6px 0;font-size:.96rem}.ln{display:inline-block;width:38px;color:#94a3b8;font-size:.78rem;user-select:none}"
+        ".prose p{margin:6px 0;font-size:.96rem}.ln{display:inline-block;min-width:38px;color:#94a3b8;font-size:.78rem;user-select:none;margin-right:4px}"
     )
     return (
         f'<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>novel-revision-checker 核查报告</title>'
         f'<style>{css}</style></head><body><h1>novel-revision-checker 改稿核查报告</h1>'
-        f'<p class="muted">共核查 {len(items)} 章 · 总字数 {total_chars} · 达标 {len(items) - failed_cnt}/{len(items)} · v{__version__}（纯本地生成）</p>'
-        f'<table><thead><tr><th>章节</th><th>字数</th><th>综合相似率</th><th>判定</th><th>突发性CV</th><th>AI腔/千字</th><th>阻断</th><th>门禁</th></tr></thead>'
+        f'<p class="muted">共核查 {len(items)} 章 · 总字数 {total_chars} · 达标 {len(items) - failed_cnt}/{len(items)} · v{__version__}（本地生成，本报告含正文摘录，公开反馈前请脱敏或改用 --feedback-summary）</p>'
+        f'<table><thead><tr><th>章节</th><th>字数</th><th>综合相似率</th><th>判定</th><th>突发性CV</th><th>套话/千字</th><th>阻断</th><th>门禁</th></tr></thead>'
         f'<tbody>{"".join(rows)}</tbody></table>{"".join(sections)}</body></html>'
     )
 
@@ -891,12 +1254,14 @@ def main(argv=None) -> int:
     ap.add_argument("revised", nargs="+", help="revised chapter file(s) or directory")
     ap.add_argument("--original", help="original chapter file (for single-chapter mode)")
     ap.add_argument("--original-dir", help="directory of original chapters paired by filename or chapter number")
+    ap.add_argument("--task", choices=TASK_CHOICES, help="interpret results for proofread (校对), polish (润色), or rewrite (重写)")
     ap.add_argument("--style-ref", help="author-approved reference chapter for style comparison")
     ap.add_argument("--wordlist", help="custom review wordlist (.json or .txt)")
     ap.add_argument("--builtin-wordlist", action="store_true", help="enable bundled extensible platform review hint list")
     ap.add_argument("--config", help="path to .novel-check.toml config file")
     ap.add_argument("--no-config", action="store_true", help="ignore .novel-check.toml in current directory")
     ap.add_argument("--json", action="store_true", help="output JSON")
+    ap.add_argument("--feedback-summary", action="store_true", help="output sanitized diagnostic summary without filenames or prose")
     ap.add_argument("--html", help="write standalone single-file HTML report to PATH")
     ap.add_argument("--min-chars", type=int, help="fail if below this character count")
     ap.add_argument("--max-verbatim-rate", type=float, help="fail if effective copy rate exceeds this (0-1)")
@@ -932,8 +1297,15 @@ def main(argv=None) -> int:
             return cfg_base / p
         return p
 
+    task = _pick(args.task, "task", "") or ""
+    if task and task not in TASK_CHOICES:
+        print(f"ERROR: unsupported task '{task}' (expected one of {', '.join(TASK_CHOICES)})", file=sys.stderr)
+        return 2
     min_chars = _pick(args.min_chars, "min_chars")
-    max_verbatim_rate = _pick(args.max_verbatim_rate, "max_verbatim_rate")
+    if task == "proofread" and args.max_verbatim_rate is None:
+        max_verbatim_rate = None
+    else:
+        max_verbatim_rate = _pick(args.max_verbatim_rate, "max_verbatim_rate")
     max_ai_density = _pick(args.max_ai_density, "max_ai_density")
     near_threshold = float(_pick(args.near_threshold, "near_threshold", 0.85))
     intro_threshold = float(_pick(args.intro_threshold, "intro_threshold", 0.85))
@@ -982,7 +1354,7 @@ def main(argv=None) -> int:
     if not wants_comparison and (args.max_verbatim_rate is not None or args.keep_terms):
         print("ERROR: 指定相似率上限或必保专名时须提供 --original 或 --original-dir。", file=sys.stderr)
         return 2
-    if not wants_comparison and (max_verbatim_rate is not None or keep_terms):
+    if not wants_comparison and (max_verbatim_rate is not None or keep_terms) and not args.feedback_summary:
         print("提示: 单稿模式未执行配置中的原稿对照项。", file=sys.stderr)
 
     items = []
@@ -1000,7 +1372,7 @@ def main(argv=None) -> int:
             rev_text, orig_text,
             near_threshold=near_threshold, intro_threshold=intro_threshold, intro_paragraphs=intro_paragraphs,
             extra_ai_markers=extra_ai, ignore_ai_markers=ignore_ai, keep_terms=keep_terms,
-            wordlist=wordlist or None, style_ref=style_ref_text,
+            wordlist=wordlist or None, style_ref=style_ref_text, task=task,
         )
         fails = evaluate_gates(r, "effective_copy_rate" in r, min_chars=min_chars, max_verbatim_rate=max_verbatim_rate,
                                max_ai_density=max_ai_density, fail_on_blocking=fail_on_blocking)
@@ -1017,6 +1389,10 @@ def main(argv=None) -> int:
         Path(args.html).write_text(render_html_report(items), encoding="utf-8")
 
     any_failed = any(x["gate_failures"] for x in items)
+    if args.feedback_summary:
+        print(build_feedback_summary(items, wants_comparison, task))
+        return 1 if any_failed else 0
+
     if args.json:
         if not is_batch:
             print(json.dumps(items[0]["report"], ensure_ascii=False, indent=2))
@@ -1042,9 +1418,9 @@ def main(argv=None) -> int:
         for x in items:
             r = x["report"]
             status = "PASS" if not x["gate_failures"] else "FAIL"
-            cp = f"相似 {r['effective_copy_rate']:.1%}({r['verdict']})" if "effective_copy_rate" in r else ("未执行原稿对照" if wants_comparison else "无原稿对照")
+            cp = f"相似 {r['effective_copy_rate']:.1%}({r.get('display_verdict', r['verdict'])})" if "effective_copy_rate" in r else ("未执行原稿对照" if wants_comparison else "无原稿对照")
             print(f"[{status}] {x['name']} | {r['chars_excl_whitespace']}字 | {cp} | CV {r['sentence_len_cv']} | "
-                  f"AI {r['ai_marker_density_per_1k']}/千字 | 导语重 {len(r['intro_body_duplicates'])} | 阻断 {len(r['blocking_issues'])}")
+                  f"套话 {r['ai_marker_density_per_1k']}/千字 | 导语重 {len(r['intro_body_duplicates'])} | 阻断 {len(r['blocking_issues'])}")
             for f in x["gate_failures"]:
                 print(f"       -> {f}")
         avg_txt = f"  均值相似率: {sum(rates)/len(rates):.1%}" if rates else ""
