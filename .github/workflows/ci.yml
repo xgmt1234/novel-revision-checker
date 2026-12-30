@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.10", "3.11", "3.12"]
+        include:
+          - os: windows-latest
+            python-version: "3.9"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Run unittest suite
+        run: python -m unittest discover -s tests -v
+
+      - name: Run direct test script
+        run: python tests/test_novel_check.py
+
+      - name: Smoke test CLI on examples
+        shell: bash
+        run: |
+          python novel_check.py --version
+          python novel_check.py examples/ch01_good_revision.txt --original examples/ch01_original.txt --style-ref examples/style_reference.txt --builtin-wordlist --keep-terms "陈屿,周伯" --min-chars 400 --max-verbatim-rate 0.2 --fail-on-blocking --no-config
+          if python novel_check.py examples/ch01_fake_revision.txt --original examples/ch01_original.txt --max-verbatim-rate 0.3 --fail-on-blocking --no-config; then
+            echo "Expected fake revision to fail gates" >&2
+            exit 1
+          fi

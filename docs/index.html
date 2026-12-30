@@ -1,0 +1,550 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>novel-revision-checker — 中文网文改稿本地核查器</title>
+  <style>
+    :root {
+      --bg: #f8fafc; --card: #ffffff; --text: #0f172a; --muted: #64748b;
+      --border: #e2e8f0; --accent: #2563eb; --ok-bg: #dcfce7; --ok-fg: #166534;
+      --warn-bg: #fef3c7; --warn-fg: #92400e; --fail-bg: #fee2e2; --fail-fg: #991b1b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; padding: 20px 16px 48px; background: var(--bg); color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+      line-height: 1.65;
+    }
+    .wrap { max-width: 1120px; margin: 0 auto; }
+    header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 10px; margin-bottom: 14px; }
+    h1 { font-size: 1.45rem; margin: 0; }
+    .privacy { font-size: .84rem; background: var(--ok-bg); color: var(--ok-fg); padding: 4px 10px; border-radius: 999px; font-weight: 600; }
+    .sub { color: var(--muted); font-size: .92rem; margin: 0 0 14px; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+    @media (max-width: 820px) { .grid { grid-template-columns: 1fr; } }
+    .panel { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px; box-shadow: 0 1px 3px rgba(0,0,0,.04); }
+    .panel-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; gap: 8px; }
+    .panel-head label { font-weight: 600; font-size: .95rem; }
+    textarea {
+      width: 100%; min-height: 250px; border: 1px solid var(--border); border-radius: 8px;
+      padding: 10px 12px; font-size: .93rem; line-height: 1.65; resize: vertical; font-family: inherit;
+    }
+    textarea:focus { outline: 2px solid #93c5fd; border-color: var(--accent); }
+    .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 14px 0; }
+    button {
+      border: 1px solid var(--border); background: var(--card); color: var(--text);
+      padding: 8px 14px; border-radius: 8px; font-size: .9rem; cursor: pointer; font-weight: 500;
+    }
+    button.primary { background: var(--accent); color: #fff; border-color: var(--accent); font-weight: 600; }
+    button:hover { opacity: .92; }
+    input[type="number"], input[type="text"] {
+      border: 1px solid var(--border); border-radius: 6px; padding: 5px 8px; font-size: .88rem;
+    }
+    .cfg-row { display: flex; flex-wrap: wrap; gap: 12px; font-size: .86rem; color: var(--muted); align-items: center; }
+    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); gap: 10px; margin-bottom: 14px; }
+    .stat { background: #f8fafc; border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
+    .stat .k { font-size: .8rem; color: var(--muted); }
+    .stat .v { font-size: 1.2rem; font-weight: 700; margin-top: 2px; }
+    .badge { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: .8rem; font-weight: 600; }
+    .badge.ok { background: var(--ok-bg); color: var(--ok-fg); }
+    .badge.warn { background: var(--warn-bg); color: var(--warn-fg); }
+    .badge.fail { background: var(--fail-bg); color: var(--fail-fg); }
+    .list { margin: 8px 0 12px; padding-left: 20px; font-size: .9rem; }
+    .list li.err { color: var(--fail-fg); font-weight: 500; }
+    .legend { font-size: .82rem; margin: 10px 0; }
+    .legend span, .legend mark { padding: 2px 6px; border-radius: 4px; margin-right: 6px; }
+    .hl-exact { background: #fecaca; border-bottom: 2px solid #dc2626; }
+    .hl-near { background: #fed7aa; border-bottom: 2px solid #ea580c; }
+    .hl-intro { background: #e9d5ff; border-bottom: 2px solid #9333ea; }
+    mark.ai { background: #fef08a; padding: 0 2px; border-radius: 3px; }
+    .prose { border-top: 1px solid var(--border); padding-top: 12px; }
+    .prose p { margin: 6px 0; font-size: .95rem; }
+    .ln { display: inline-block; width: 38px; color: #94a3b8; font-size: .78rem; user-select: none; }
+    footer { margin-top: 24px; font-size: .85rem; color: var(--muted); text-align: center; }
+    footer a { color: var(--accent); text-decoration: none; }
+    .file-btn { font-size: .82rem; padding: 4px 8px; }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>novel-revision-checker 中文网文改稿核查器</h1>
+    <span class="privacy">100% 浏览器本地计算 · 零联网 · 正文绝不上传</span>
+  </header>
+  <p class="sub">
+    交付前 1 秒揪出「换标点假改近抄」「导语与正文重复」「改丢关键数字/人名」「AI 对话与 Markdown 残留」及「句长均匀 AI 腔」。
+  </p>
+
+  <div class="grid">
+    <div class="panel">
+      <div class="panel-head">
+        <label for="orig">原稿（可选，不填则做单稿体检）</label>
+        <label><button type="button" class="file-btn" onclick="document.getElementById('origFile').click()">导入 .txt/.md</button></label>
+        <input id="origFile" type="file" accept=".txt,.md" hidden>
+      </div>
+      <textarea id="orig" placeholder="粘贴原稿正文……"></textarea>
+    </div>
+    <div class="panel">
+      <div class="panel-head">
+        <label for="rev">改稿（必填）</label>
+        <label><button type="button" class="file-btn" onclick="document.getElementById('revFile').click()">导入 .txt/.md</button></label>
+        <input id="revFile" type="file" accept=".txt,.md" hidden>
+      </div>
+      <textarea id="rev" placeholder="粘贴 AI 改稿或待交付正文……"></textarea>
+    </div>
+  </div>
+
+  <div class="controls">
+    <button type="button" class="primary" id="runBtn">开始核查</button>
+    <button type="button" id="demoBadBtn">加载反例（假改翻车）</button>
+    <button type="button" id="demoGoodBtn">加载正例（合格真改写）</button>
+    <button type="button" id="clearBtn">清空</button>
+    <div class="cfg-row">
+      <span>近抄阈值 <input id="nearTh" type="number" value="0.85" min="0.5" max="1" step="0.05" style="width:66px"></span>
+      <span>必保专名(逗号隔开) <input id="keepTerms" type="text" placeholder="如：陈屿,周伯" style="width:150px"></span>
+    </div>
+  </div>
+
+  <div id="result" class="panel" style="display:none"></div>
+
+  <footer>
+    开源项目（MIT License）：<a href="https://github.com/xgmt1234/novel-revision-checker" target="_blank" rel="noopener">xgmt1234/novel-revision-checker</a>
+    · 命令行批量核查 / Agent Skill / HTML 报告请看仓库 README
+    · 遇到漏检或新 AI 套话？<a href="https://github.com/xgmt1234/novel-revision-checker/issues/new/choose" target="_blank" rel="noopener">点此提交 Issue 反馈</a>
+  </footer>
+</div>
+
+<script>
+const AI_MARKERS = [
+  "死死","猛地","严严实实","不禁","缓缓","微微","淡淡","仿佛","宛如",
+  "瞬间","顿时","心中一震","嘴角勾起","眼中闪过","深吸一口气","空气仿佛凝固",
+  "瞳孔骤缩","嘴角勾起一抹","心中掀起惊涛骇浪","心头一沉","众人震惊",
+  "倒吸一口凉气","全场鸦雀无声","不由自主","情不自禁"
+];
+const EMOTION_TAGS = ["怒道","悲痛欲绝","娇嗔","冷冷地说道","淡淡地说道","愤怒地说道","激动地说道"];
+const TRAILER_ENDINGS = ["才刚刚开始","没人知道","一切都变了","命运的齿轮","真正的较量","风暴才刚刚","属于他的时代","属于她的时代"];
+const SENT_END = /(?:[。！？!?…]+|\.{3,})[”’」』"'）】》]*/g;
+const PUNCT_RE = /[\s\u3000-\u303F\uFF00-\uFFEF!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~—…·]+/g;
+const INTRO_MARK_RE = /^(?:【?\s*(?:导语|简介|引子|楔子)\s*】?[:：]?)\s*$/;
+const BODY_MARK_RE = /^(?:【?\s*正文\s*】?[:：]?|第[零一二三四五六七八九十百千万\d]+[章节回].*|[-—=*]{3,})\s*$/;
+const CHAT_RESIDUE_RE = /(?:好的[，,。!！]|以下是(?:改写|修改|润色)|改写如下|修改说明[:：]|润色后的?正文|作为一个?AI|如果你需要|我可以帮你|\[待补充\]|\[此处[^\]]{0,15}\]|\bTODO\b|\bTBD\b)/;
+const META_DISCOURSE_RE = /(?:前文提到|上一?章(?:提到|所述|中)|本章主要|此处埋下伏笔|伏笔待回收|后续剧情将|（注[:：]|\(注[:：])/;
+const NUM_RE = /第[零一二两三四五六七八九十百千万\d]+[章回卷层重阶境级排号楼名次天年]|\d+(?:\.\d+)?[万千百亿]+(?:年|月|日|天|岁|两|钱|文|元|块|层|重|阶|境|级|品|米|里|丈|斤|人|名|个|次|倍|成|号|楼)?|\d+(?:\.\d+)?(?:%|年|月|日|天|岁|时|刻|两|钱|文|元|块|层|重|阶|境|级|品|米|里|丈|寸|斤|人|名|个|次|倍|成|号|楼)|\d{2,}|[零一二两三四五六七八九十百千万亿]+?(?:两|年|月|日|天|岁|元|块|层|重|阶|境|级|品|米|里|丈|斤|倍|成)/g;
+const ZH_DIG = {零:0,一:1,二:2,两:2,三:3,四:4,五:5,六:6,七:7,八:8,九:9};
+const ZH_UNIT = {十:10,百:100,千:1000,万:10000,亿:100000000};
+
+function esc(s) {
+  return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+}
+function norm(s) { return s.replace(/\s+/g, ""); }
+function stripPunct(s) { return s.replace(PUNCT_RE, ""); }
+
+function splitLineSentences(line) {
+  const segs = [];
+  let pos = 0;
+  SENT_END.lastIndex = 0;
+  let m;
+  while ((m = SENT_END.exec(line)) !== null) {
+    segs.push(line.slice(pos, m.index + m[0].length));
+    pos = m.index + m[0].length;
+  }
+  if (pos < line.length) segs.push(line.slice(pos));
+  return segs;
+}
+
+function splitSentencesWithLines(text, minLen = 4) {
+  const out = [];
+  const lines = text.replace(/\r\n?/g, "\n").split("\n");
+  lines.forEach((raw, i) => {
+    const line = raw.trim();
+    if (!line) return;
+    for (const seg of splitLineSentences(line)) {
+      const n = norm(seg);
+      if (n.length >= minLen) out.push([i + 1, n]);
+    }
+  });
+  return out;
+}
+
+function countNonOverlapping(text, words) {
+  const ordered = [...new Set(words)].sort((a, b) => b.length - a.length);
+  const re = new RegExp(ordered.map(w => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g");
+  const counts = {};
+  let m;
+  while ((m = re.exec(text)) !== null) counts[m[0]] = (counts[m[0]] || 0) + 1;
+  return counts;
+}
+
+function bigrams(s) {
+  const set = new Set();
+  if (s.length < 2) { set.add(s); return set; }
+  for (let i = 0; i < s.length - 1; i++) set.add(s.slice(i, i + 2));
+  return set;
+}
+
+function lcsSimilarity(a, b) {
+  const n = a.length, m = b.length;
+  if (!n || !m) return 0;
+  let prev = new Uint16Array(m + 1), cur = new Uint16Array(m + 1);
+  for (let i = 1; i <= n; i++) {
+    for (let j = 1; j <= m; j++) {
+      cur[j] = a[i - 1] === b[j - 1] ? prev[j - 1] + 1 : (prev[j] > cur[j - 1] ? prev[j] : cur[j - 1]);
+    }
+    const tmp = prev; prev = cur; cur = tmp; cur.fill(0);
+  }
+  return (2 * prev[m]) / (n + m);
+}
+
+function sentSim(skA, skB, bgA, bgB, th) {
+  if (!skA || !skB) return 0;
+  if (skA === skB) return 1;
+  const la = skA.length, lb = skB.length;
+  if (Math.min(la, lb) / Math.max(la, lb) < Math.max(0, th - 0.15)) return 0;
+  let inter = 0;
+  bgA.forEach(g => { if (bgB.has(g)) inter++; });
+  if ((2 * inter) / (bgA.size + bgB.size) < Math.max(0, th - 0.25)) return 0;
+  return lcsSimilarity(skA, skB);
+}
+
+function longestCommonSpan(a, b) {
+  if (!a || !b) return { len: 0, snippet: "" };
+  if (a.length > b.length) [a, b] = [b, a];
+  const link = [-1], length = [0], nexts = [Object.create(null)];
+  let last = 0;
+  for (const ch of a) {
+    const cur = length.length;
+    length.push(length[last] + 1); link.push(0); nexts.push(Object.create(null));
+    let p = last;
+    while (p !== -1 && nexts[p][ch] === undefined) { nexts[p][ch] = cur; p = link[p]; }
+    if (p === -1) link[cur] = 0;
+    else {
+      const q = nexts[p][ch];
+      if (length[p] + 1 === length[q]) link[cur] = q;
+      else {
+        const clone = length.length;
+        length.push(length[p] + 1); link.push(link[q]); nexts.push(Object.assign(Object.create(null), nexts[q]));
+        while (p !== -1 && nexts[p][ch] === q) { nexts[p][ch] = clone; p = link[p]; }
+        link[q] = link[cur] = clone;
+      }
+    }
+    last = cur;
+  }
+  let best = 0, run = 0, bestEnd = 0, state = 0;
+  for (let i = 0; i < b.length; i++) {
+    const ch = b[i];
+    if (nexts[state][ch] !== undefined) { state = nexts[state][ch]; run++; }
+    else {
+      while (state !== -1 && nexts[state][ch] === undefined) state = link[state];
+      if (state === -1) { state = 0; run = 0; continue; }
+      run = length[state] + 1; state = nexts[state][ch];
+    }
+    if (run > best) { best = run; bestEnd = i + 1; }
+  }
+  return { len: best, snippet: b.slice(bestEnd - best, bestEnd) };
+}
+
+function zhToInt(s) {
+  if (/^\d+$/.test(s)) return Number(s);
+  let total = 0, sec = 0, num = 0;
+  for (const ch of s) {
+    if (ch in ZH_DIG) num = ZH_DIG[ch];
+    else if (ch in ZH_UNIT) {
+      const u = ZH_UNIT[ch];
+      if (u >= 10000) { sec = (sec + (num || (sec === 0 ? 1 : 0))) * u; total += sec; sec = 0; num = 0; }
+      else { sec += (num || 1) * u; num = 0; }
+    } else return null;
+  }
+  return total + sec + num;
+}
+
+function extractNumbers(text) {
+  const map = new Map();
+  NUM_RE.lastIndex = 0;
+  let m;
+  while ((m = NUM_RE.exec(text)) !== null) {
+    const tok = m[0];
+    if (tok.length === 2 && "一两".includes(tok[0]) && "天年次个人声瞬刻".includes(tok[1])) continue;
+    const pm = tok.match(/^(第?)(\d+(?:\.\d+)?|[零一二两三四五六七八九十百千万亿]+?)([万千百亿]?)(%|年|月|日|天|岁|时|刻|两|钱|文|元|块|层|重|阶|境|级|品|米|里|丈|寸|斤|人|名|个|次|倍|成|号|楼|章|回|卷|排)?$/);
+    let key = tok;
+    if (pm) {
+      const [, pre, body, mag, suf = ""] = pm;
+      if (/^\d+(?:\.\d+)?$/.test(body)) {
+        const val = Number(body) * (ZH_UNIT[mag] || 1);
+        key = `${pre}${Number.isInteger(val) ? val : val}${suf}`;
+      } else {
+        const v = zhToInt(body + mag);
+        if (v !== null) key = `${pre}${v}${suf}`;
+      }
+    }
+    if (!map.has(key)) map.set(key, tok);
+  }
+  return map;
+}
+
+function checkIntroDup(text, th) {
+  const paras = text.replace(/\r\n?/g, "\n").split("\n").map((l, i) => [i + 1, l.trim()]).filter(x => x[1]);
+  if (paras.length < 2) return [];
+  let splitIdx = null, sawIntro = false;
+  for (let i = 0; i < paras.length; i++) {
+    if (INTRO_MARK_RE.test(paras[i][1])) { sawIntro = true; continue; }
+    if (i > 0 && BODY_MARK_RE.test(paras[i][1])) { splitIdx = i; break; }
+  }
+  if (splitIdx === null && sawIntro) splitIdx = Math.min(2, paras.length - 1);
+  else if (splitIdx === null && paras.length >= 4) splitIdx = 2;
+  if (splitIdx === null) return [];
+  const collect = (part, skipRe) => {
+    const out = [];
+    for (const [ln, content] of part) {
+      if (skipRe.test(content)) continue;
+      for (const [, s] of splitSentencesWithLines(content, 6)) {
+        const sk = stripPunct(s);
+        if (sk.length >= 6) out.push([ln, s, sk, bigrams(sk)]);
+      }
+    }
+    return out;
+  };
+  const intro = collect(paras.slice(0, splitIdx), INTRO_MARK_RE);
+  const body = collect(paras.slice(splitIdx, splitIdx + 20), BODY_MARK_RE);
+  const hits = [];
+  for (const [iln, isent, isk, ibg] of intro) {
+    let best = null;
+    for (const [bln, bsent, bsk, bbg] of body) {
+      const sim = sentSim(isk, bsk, ibg, bbg, th);
+      if (sim >= th && (!best || sim > best.sim)) best = { sim, bln, bsent };
+    }
+    if (best) hits.push({ introLine: iln, bodyLine: best.bln, sim: best.sim, intro: isent, body: best.bsent });
+  }
+  return hits;
+}
+
+function analyzeWeb(revised, original, nearTh, keepTerms) {
+  const revNorm = norm(revised);
+  const revChars = revNorm.length;
+  const revLineSents = splitSentencesWithLines(revised);
+  const revSents = revLineSents.map(x => x[1]);
+  const lens = revSents.map(s => s.length);
+  const mean = lens.reduce((a, b) => a + b, 0) / Math.max(lens.length, 1);
+  const std = Math.sqrt(lens.reduce((a, x) => a + (x - mean) ** 2, 0) / Math.max(lens.length, 1));
+  const cv = mean > 0 ? +(std / mean).toFixed(3) : 0;
+
+  let dlgChars = 0;
+  for (const m of revised.matchAll(/[“「『]([\s\S]*?)[”」』]/g)) dlgChars += m[1].length;
+  const dlgRatio = +(dlgChars / Math.max(revChars, 1)).toFixed(3);
+
+  const aiCounts = countNonOverlapping(revised, AI_MARKERS);
+  const aiTotal = Object.values(aiCounts).reduce((a, b) => a + b, 0);
+  const aiDensity = +((aiTotal * 1000) / Math.max(revChars, 1)).toFixed(2);
+  const emoCounts = countNonOverlapping(revised, EMOTION_TAGS);
+  const trailerCounts = countNonOverlapping(revised, TRAILER_ENDINGS);
+  const notBut = (revised.match(/不是[^。！？\n]{0,30}而是/g) || []).length;
+  const negParade = (revised.match(/没有[^。！？\n]{1,12}[，、]没有/g) || []).length;
+  const introDups = checkIntroDup(revised, nearTh);
+
+  const blockers = [], warnings = [];
+  const lines = revised.replace(/\r\n?/g, "\n").split("\n");
+  lines.forEach((raw, idx) => {
+    const ln = idx + 1, s = raw.trim();
+    if (!s) return;
+    const mc = s.match(CHAT_RESIDUE_RE);
+    if (mc) blockers.push(`L${ln} 疑似AI对话/草稿残留: ${mc[0]}`);
+    if (/\*\*[^*\n]{1,40}\*\*/.test(s)) blockers.push(`L${ln} 正文残留 Markdown 加粗符号 **`);
+    if (/^#{2,6}\s+/.test(s)) blockers.push(`L${ln} 正文残留 Markdown 标题符号`);
+    const mm = s.match(META_DISCOURSE_RE);
+    if (mm) blockers.push(`L${ln} 疑似大纲/元话语漏入正文: ${mm[0]}`);
+    if (norm(s).length > 300) warnings.push(`L${ln} 单段过长（${norm(s).length}字 > 300字）`);
+  });
+  for (const [l, r] of [["“","”"],["「","」"],["『","』"],["（","）"],["【","】"]]) {
+    const lc = revised.split(l).length - 1, rc = revised.split(r).length - 1;
+    if (lc !== rc) blockers.push(`成对标点 ${l}${r} 不成对（左${lc} / 右${rc}）`);
+  }
+  const nonEmpty = lines.map((raw, idx) => [idx + 1, raw.trim()]).filter(x => x[1]);
+  if (nonEmpty.length && revChars >= 50) {
+    const [lastLn, lastS] = nonEmpty[nonEmpty.length - 1];
+    if (!"。！？!?…”’」』\"'）】》~—.".includes(lastS[lastS.length - 1])) {
+      blockers.push(`L${lastLn} 章末疑似半截断章（未以标点收尾）`);
+    }
+  }
+  let maxStreak = 0, curStreak = 0;
+  for (const [, content] of nonEmpty) {
+    if (splitSentencesWithLines(content).length === 1 && norm(content).length <= 30) {
+      curStreak++; maxStreak = Math.max(maxStreak, curStreak);
+    } else curStreak = 0;
+  }
+  if (maxStreak >= 5) warnings.push(`连续 ${maxStreak} 段一句一段短碎段（电报体偏强）`);
+
+  const res = {
+    revChars, sents: revSents.length, avgLen: +(revChars / Math.max(revSents.length, 1)).toFixed(1),
+    cv, std: +std.toFixed(1), dlgRatio, aiCounts, aiDensity, emoCounts, trailerCounts,
+    notBut, negParade, introDups, blockers, warnings, exactSet: new Set(), nearMap: new Map(),
+    lostNumbers: [], lostTerms: [], hasOriginal: false
+  };
+
+  if (original.trim()) {
+    res.hasOriginal = true;
+    const origNorm = norm(original);
+    const origSents = splitSentencesWithLines(original).map(x => x[1]);
+    const origSet = new Set(origSents);
+    const origSkelMap = new Map(), origSkels = [];
+    for (const os of origSents) {
+      const sk = stripPunct(os);
+      if (sk.length >= 4) {
+        if (!origSkelMap.has(sk)) origSkelMap.set(sk, os);
+        origSkels.push([os, sk, bigrams(sk)]);
+      }
+    }
+    let exactCnt = 0, nearCnt = 0;
+    for (const [ln, rs] of revLineSents) {
+      if (origSet.has(rs)) { exactCnt++; res.exactSet.add(rs); continue; }
+      const rsk = stripPunct(rs);
+      if (rsk.length >= 4 && origSkelMap.has(rsk)) {
+        nearCnt++; res.nearMap.set(rs, { ln, kind: "换标点照搬", sim: 1, orig: origSkelMap.get(rsk) }); continue;
+      }
+      if (rsk.length >= 6) {
+        const rbg = bigrams(rsk);
+        let bestSim = 0, bestOrig = "";
+        for (const [os, osk, obg] of origSkels) {
+          const sim = sentSim(rsk, osk, rbg, obg, nearTh);
+          if (sim >= nearTh && sim > bestSim) { bestSim = sim; bestOrig = os; }
+        }
+        if (bestSim >= nearTh) {
+          nearCnt++; res.nearMap.set(rs, { ln, kind: "高相似近抄", sim: bestSim, orig: bestOrig });
+        }
+      }
+    }
+    const nS = Math.max(revSents.length, 1);
+    res.exactRate = +(exactCnt / nS).toFixed(3);
+    res.nearRate = +(nearCnt / nS).toFixed(3);
+    const rsAll = stripPunct(revised), osAll = stripPunct(original);
+    let ngRate = 0;
+    if (rsAll.length >= 6 && osAll.length >= 6) {
+      const og = new Set();
+      for (let i = 0; i <= osAll.length - 6; i++) og.add(osAll.slice(i, i + 6));
+      const cov = new Uint8Array(rsAll.length);
+      for (let i = 0; i <= rsAll.length - 6; i++) {
+        if (og.has(rsAll.slice(i, i + 6))) cov.fill(1, i, i + 6);
+      }
+      let hit = 0; cov.forEach(v => hit += v);
+      ngRate = +(hit / rsAll.length).toFixed(3);
+    }
+    res.ngramRate = ngRate;
+    res.effRate = Math.max(+((exactCnt + nearCnt) / nS).toFixed(3), ngRate);
+    res.span = longestCommonSpan(revNorm, origNorm);
+    res.verdict = res.effRate >= 0.5 ? "near-copy（近抄：不是真改稿）"
+      : res.effRate >= 0.25 ? "light edit（轻改）"
+      : res.effRate >= 0.05 ? "genuine rewrite（真改写）"
+      : "thorough rewrite（彻底改写）";
+
+    const oNums = extractNumbers(original), rNums = extractNumbers(revised);
+    oNums.forEach((surface, key) => { if (!rNums.has(key)) res.lostNumbers.push(surface); });
+    for (const t of keepTerms) {
+      if (original.includes(t) && !revised.includes(t)) res.lostTerms.push(t);
+    }
+  }
+  return res;
+}
+
+function renderResult(revised, r) {
+  const box = document.getElementById("result");
+  box.style.display = "block";
+  const vCls = !r.hasOriginal ? "ok" : (r.effRate >= 0.5 ? "fail" : (r.effRate >= 0.25 ? "warn" : "ok"));
+  const aiRe = Object.keys(r.aiCounts).length
+    ? new RegExp(Object.keys(r.aiCounts).sort((a,b)=>b.length-a.length).map(w=>w.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")).join("|"), "g")
+    : null;
+  const introSet = new Set(r.introDups.flatMap(h => [h.intro, h.body]));
+
+  const proseHtml = revised.replace(/\r\n?/g, "\n").split("\n").map((raw, idx) => {
+    const line = raw.trim();
+    if (!line) return "";
+    const segs = splitLineSentences(line).map(seg => {
+      const n = norm(seg);
+      if (r.exactSet.has(n)) return `<span class="hl-exact" title="与原文逐句完全相同">${esc(seg)}</span>`;
+      if (r.nearMap.has(n)) {
+        const nm = r.nearMap.get(n);
+        return `<span class="hl-near" title="${esc(nm.kind)} (${Math.round(nm.sim*100)}%) 原句: ${esc(nm.orig)}">${esc(seg)}</span>`;
+      }
+      if (introSet.has(n)) return `<span class="hl-intro" title="导语与正文首节重复">${esc(seg)}</span>`;
+      const safe = esc(seg);
+      return aiRe ? safe.replace(aiRe, m => `<mark class="ai">${m}</mark>`) : safe;
+    }).join("");
+    return `<p><span class="ln">L${idx + 1}</span>${segs}</p>`;
+  }).join("");
+
+  const alerts = [];
+  r.blockers.forEach(b => alerts.push(`<li class="err">[硬退化阻断] ${esc(b)}</li>`));
+  r.introDups.forEach(h => alerts.push(`<li class="err">[导语/正文重复] L${h.introLine}↔L${h.bodyLine} (${Math.round(h.sim*100)}%): ${esc(h.intro)}</li>`));
+  if (r.lostNumbers.length) alerts.push(`<li>[防吃书] 疑似丢失原稿数字：${esc(r.lostNumbers.join("、"))}</li>`);
+  if (r.lostTerms.length) alerts.push(`<li class="err">[防吃书] 缺失必保专名：${esc(r.lostTerms.join("、"))}</li>`);
+  r.warnings.forEach(w => alerts.push(`<li>[版式节奏] ${esc(w)}</li>`));
+  if (Object.keys(r.trailerCounts).length) alerts.push(`<li>[预告片式收尾] ${esc(Object.entries(r.trailerCounts).map(([k,v])=>`${k}×${v}`).join("、"))}</li>`);
+  if (Object.keys(r.emoCounts).length) alerts.push(`<li>[情绪标签] ${esc(Object.entries(r.emoCounts).map(([k,v])=>`${k}×${v}`).join("、"))}</li>`);
+
+  const aiList = Object.entries(r.aiCounts).sort((a,b)=>b[1]-a[1]).map(([k,v])=>`${k}×${v}`).join("、") || "无";
+  box.innerHTML = `
+    <div class="stats">
+      <div class="stat"><div class="k">字数（去空白）</div><div class="v">${r.revChars}</div></div>
+      <div class="stat"><div class="k">综合相似率 / 判定</div><div class="v">${r.hasOriginal ? (r.effRate*100).toFixed(1)+"%" : "单稿模式"}</div><div><span class="badge ${vCls}">${r.hasOriginal ? esc(r.verdict) : "无原稿对照"}</span></div></div>
+      <div class="stat"><div class="k">最长连续相同片段</div><div class="v">${r.hasOriginal ? r.span.len + " 字" : "-"}</div></div>
+      <div class="stat"><div class="k">句长突发性 CV / 均长</div><div class="v">${r.cv} <span style="font-size:.82rem;color:var(--muted)">(${r.avgLen}字)</span></div></div>
+      <div class="stat"><div class="k">对话占比</div><div class="v">${(r.dlgRatio*100).toFixed(1)}%</div></div>
+      <div class="stat"><div class="k">AI 腔密度 / 硬阻断</div><div class="v">${r.aiDensity}/千字 · ${r.blockers.length}阻断</div></div>
+    </div>
+    <p style="font-size:.88rem;color:var(--muted);margin:0 0 8px">
+      「不是…而是…」: <b>${r.notBut}</b> · 否定排比: <b>${r.negParade}</b> · AI腔明细: ${esc(aiList)}
+    </p>
+    ${alerts.length ? `<ul class="list">${alerts.join("")}</ul>` : '<p style="color:var(--ok-fg);font-size:.9rem">未检出硬退化阻断、导语重复或丢失数字。</p>'}
+    <div class="legend">
+      <span class="hl-exact">逐句完全相同</span>
+      <span class="hl-near">换标点/高相似近抄（悬停看原句）</span>
+      <span class="hl-intro">导语与正文重复</span>
+      <mark class="ai">AI腔高频词</mark>
+    </div>
+    <div class="prose">${proseHtml}</div>
+  `;
+}
+
+const DEMO_ORIG = `第一章 雨夜旧当票\n\n1998年秋末，暴雨把老城南街的青石板砸得发白。陈屿攥着半张发黄的当票，站在“永安典当行”掉漆的木门前，雨水顺着袖口往下滴。\n\n屋里只亮着一盏黄灯泡。周伯坐在高柜后头翻账本，老花镜滑到鼻尖上，听见门响也没抬头。“打烊了，明天早八点再来。”\n\n“周伯，我是陈家的孩子。”陈屿把那半张当票递上高柜，“当年老爷子在这儿存的东西，票根上写着三万两旧账，还有第七层暗格的编号。”`;
+const DEMO_BAD = `好的，以下是改写后的正文：\n\n导语：\n暴雨把老城南街的青石板砸得发白，陈屿攥着半张发黄的当票站在典当行木门前。\n---\n第一章 雨夜旧当票\n\n暴雨把老城南街的青石板砸得发白，陈屿攥着半张发黄的当票站在典当行木门前！雨水顺着袖口往下滴！\n\n屋里只亮着一盏黄灯泡；老人坐在高柜后头翻账本，老花镜滑到鼻尖上，听见门响也没抬头。“打烊了，明天再来！”\n\n“老人家，我是陈家的孩子。”**陈屿**把那半张当票递上高柜——“当年老爷子在这儿存的东西，票根上写着三万两旧账，还有暗格的编号。”\n\n这不是一次普通的典当，而是一场蓄谋已久的试探。老人缓缓抬头，眼中闪过一丝异色，嘴角勾起一抹苦笑，心中掀起惊涛骇浪。陈屿不知道，属于他的时代才刚刚开始。`;
+const DEMO_GOOD = `第一章 永安当铺的十点钟\n\n1998年的最后一场秋雨下得格外急。南街巷口积了半寸深的泥水，陈屿踩着水洼停在掉漆的木门下，从贴身衣袋里摸出那半截发脆的旧当票。\n\n柜台后头飘出一股潮霉味。昏黄的白炽灯底下，周伯正拨着算盘核对日结，听见门轴吱呀一声，眼皮都没掀：“过了九点半就不收货，明早再来。”\n\n“不是典东西，是来取旧账的。”陈屿踮脚把纸片拍在榆木高柜上，“陈家老爷子留下的半张存根——白纸黑字记着3万两，归在第七层暗格。”`;
+
+function runCheck() {
+  const rev = document.getElementById("rev").value;
+  if (!rev.trim()) { alert("请先粘贴或导入改稿正文。"); return; }
+  const orig = document.getElementById("orig").value;
+  const nearTh = parseFloat(document.getElementById("nearTh").value) || 0.85;
+  const keepTerms = document.getElementById("keepTerms").value.split(/[,，]/).map(s => s.trim()).filter(Boolean);
+  renderResult(rev, analyzeWeb(rev, orig, nearTh, keepTerms));
+}
+
+function bindFile(inputId, targetId) {
+  document.getElementById(inputId).addEventListener("change", e => {
+    const f = e.target.files[0];
+    if (!f) return;
+    const reader = new FileReader();
+    reader.onload = () => { document.getElementById(targetId).value = reader.result; };
+    reader.readAsText(f, "utf-8");
+  });
+}
+bindFile("origFile", "orig");
+bindFile("revFile", "rev");
+document.getElementById("runBtn").addEventListener("click", runCheck);
+document.getElementById("demoBadBtn").addEventListener("click", () => {
+  document.getElementById("orig").value = DEMO_ORIG;
+  document.getElementById("rev").value = DEMO_BAD;
+  document.getElementById("keepTerms").value = "陈屿,周伯";
+  runCheck();
+});
+document.getElementById("demoGoodBtn").addEventListener("click", () => {
+  document.getElementById("orig").value = DEMO_ORIG;
+  document.getElementById("rev").value = DEMO_GOOD;
+  document.getElementById("keepTerms").value = "陈屿,周伯";
+  runCheck();
+});
+document.getElementById("clearBtn").addEventListener("click", () => {
+  document.getElementById("orig").value = "";
+  document.getElementById("rev").value = "";
+  document.getElementById("result").style.display = "none";
+});
+</script>
+</body>
+</html>

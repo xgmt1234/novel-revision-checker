@@ -1,0 +1,21 @@
+# novel-revision-checker 项目级默认配置示例
+# 复制为项目根目录下的 .novel-check.toml 即可自动生效（命令行参数优先级高于本文件）
+
+min_chars = 2100
+max_verbatim_rate = 0.20
+max_ai_density = 8.0
+near_threshold = 0.85
+intro_threshold = 0.85
+fail_on_blocking = true
+builtin_wordlist = true
+
+# 可选：作者满意样章路径与外部自定义词表路径
+# style_ref = "docs/style_sample.txt"
+# wordlist = "wordlists/my_platform_rules.json"
+
+# 需重点保真、防止 AI 改稿漏丢的角色名/关键设定词
+keep_terms = ["林默", "苏晴"]
+
+# 追加自定义 AI 套话词，或屏蔽本书刻意使用的词
+extra_ai_markers = ["深邃的眼眸", "嘴角微扬"]
+ignore_ai_markers = ["淡淡"]

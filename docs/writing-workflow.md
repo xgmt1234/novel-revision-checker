@@ -59,8 +59,18 @@
 交付前跑本仓库工具：
 
 ```bash
-python3 novel_check.py 改稿.txt --original 原稿.txt
+# 单章对照原稿 + 风格参照 + 硬退化阻断 + 单文件高亮报告
+python3 novel_check.py 改稿.txt --original 原稿.txt \
+  --style-ref 风格样章.txt --keep-terms "主角名,关键称谓" \
+  --builtin-wordlist --fail-on-blocking --html report.html
+
+# 整卷多章批量验收（按文件名或章号自动配对原稿）
+python3 novel_check.py ./改稿目录/ --original-dir ./原稿目录/ \
+  --min-chars 2100 --max-verbatim-rate 0.25 --fail-on-blocking
 ```
 
-查字数、与原文逐句相同率、最长连续相同片段、内部重复句、
-AI 套话与情绪标签。逐句相同率过半说明没真改写，作废重改。
+同时核查左右两条底线：
+- **左门禁（防假改近抄）**：逐句相同率、换标点/高相似近抄、6-gram 字面覆盖率、最长连续相同片段、导语与正文首节重复、内部重复句；综合相似率过半说明没真改写，作废重改。
+- **右门禁（防改崩吃书）**：原稿关键数字留存、指定专名与高频人名留存、篇幅与对话占比漂移，确保降重同时没把设定改丢。
+- **交付体检**：拦截 AI 对话/Markdown/元话语残留、未闭合引号、半截断章、超 300 字砖墙段，并对照作者满意样章校准句长突发性（CV）与 AI 套话密度。
+
