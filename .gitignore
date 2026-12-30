@@ -1,0 +1,20 @@
+# Python artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Packaging / environments
+build/
+dist/
+*.egg-info/
+.venv/
+venv/
+
+# Local scratch & generated reports
+report.html
+*-report.html
+.DS_Store
+Thumbs.db
