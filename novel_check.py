@@ -16,7 +16,8 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-SENT_SPLIT = re.compile(r"(?<=[。！？!?…])\s*|\n+")
+SENT_END = re.compile(r"(?:[。！？!?…]+|\.{3,})[”’」』\"'）】》]*")
+PUNCT_RE = re.compile(r"[\s\W_]+", re.UNICODE)
 AI_MARKERS = ["死死", "猛地", "严严实实", "不禁", "缓缓", "微微", "淡淡",
               "仿佛", "宛如", "瞬间", "顿时", "心中一震", "嘴角勾起",
               "眼中闪过", "深吸一口气", "空气仿佛凝固", "瞳孔骤缩",
@@ -26,17 +27,69 @@ EMOTION_TAGS = ["怒道", "悲痛欲绝", "娇嗔", "冷冷地说道", "淡淡�
                 "愤怒地说道", "激动地说道"]
 
 
+def read_text_auto(path: Path) -> str:
+    """Read text supporting UTF-8/UTF-8-BOM, UTF-16, and GB18030/GBK (common in Windows editors)."""
+    raw = path.read_bytes()
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        text = raw.decode("utf-16")
+    else:
+        for enc in ("utf-8-sig", "gb18030"):
+            try:
+                text = raw.decode(enc)
+                break
+            except UnicodeDecodeError:
+                continue
+        else:
+            text = raw.decode("utf-8", errors="replace")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
 def normalize(text: str) -> str:
     return re.sub(r"\s+", "", text)
 
 
+def strip_punct(text: str) -> str:
+    return PUNCT_RE.sub("", text)
+
+
+def split_sentences_with_lines(text: str, min_len: int = 4) -> list:
+    """Split text into (line_no, normalized_sentence) pairs preserving closing quotes and ellipses."""
+    result = []
+    for line_no, raw_line in enumerate(text.splitlines(), 1):
+        line = raw_line.strip()
+        if not line:
+            continue
+        pos = 0
+        for m in SENT_END.finditer(line):
+            seg = normalize(line[pos:m.end()])
+            if len(seg) >= min_len:
+                result.append((line_no, seg))
+            pos = m.end()
+        if pos < len(line):
+            seg = normalize(line[pos:])
+            if len(seg) >= min_len:
+                result.append((line_no, seg))
+    return result
+
+
 def sentences(text: str) -> list:
-    parts = [normalize(p) for p in SENT_SPLIT.split(text)]
-    return [p for p in parts if len(p) >= 4]
+    return [s for _, s in split_sentences_with_lines(text)]
 
 
-def longest_common_span(a: str, b: str) -> int:
-    """Longest common substring length via suffix automaton over the shorter string."""
+def count_non_overlapping(text: str, words: list) -> dict:
+    """Count occurrences preferring longest match so nested phrases are not double-counted."""
+    ordered = sorted({w for w in words if w}, key=len, reverse=True)
+    if not ordered:
+        return {}
+    pat = re.compile("|".join(re.escape(w) for w in ordered))
+    counts = Counter(m.group(0) for m in pat.finditer(text))
+    return dict(counts)
+
+
+def longest_common_span_detail(a: str, b: str) -> tuple:
+    """Longest common substring (length, snippet) via suffix automaton over the shorter string."""
+    if not a or not b:
+        return 0, ""
     if len(a) > len(b):
         a, b = b, a
     # Build SAM for a
@@ -69,9 +122,9 @@ def longest_common_span(a: str, b: str) -> int:
                     p = link[p]
                 link[q] = link[cur] = clone
         last = cur
-    best = run = 0
+    best = run = best_end = 0
     state = 0
-    for ch in b:
+    for idx, ch in enumerate(b):
         if ch in nexts[state]:
             state = nexts[state][ch]
             run += 1
@@ -84,8 +137,15 @@ def longest_common_span(a: str, b: str) -> int:
                 continue
             run = length[state] + 1
             state = nexts[state][ch]
-        best = max(best, run)
-    return best
+        if run > best:
+            best = run
+            best_end = idx + 1
+    return best, b[best_end - best:best_end]
+
+
+def longest_common_span(a: str, b: str) -> int:
+    """Longest common substring length via suffix automaton over the shorter string."""
+    return longest_common_span_detail(a, b)[0]
 
 
 def analyze(revised: str, original: str = "") -> dict:
@@ -99,8 +159,8 @@ def analyze(revised: str, original: str = "") -> dict:
             sum(len(m) for m in re.findall(r"[“「『](.*?)[”」』]", revised, re.S))
             / max(len(rev_norm), 1), 3),
         "duplicate_sentences": [s for s, c in Counter(rev_sents).items() if c > 1],
-        "ai_markers": {w: revised.count(w) for w in AI_MARKERS if revised.count(w)},
-        "emotion_tags": {w: revised.count(w) for w in EMOTION_TAGS if revised.count(w)},
+        "ai_markers": count_non_overlapping(revised, AI_MARKERS),
+        "emotion_tags": count_non_overlapping(revised, EMOTION_TAGS),
         "not_but_pattern": len(re.findall(r"不是[^。！？]{0,30}而是", revised)),
         "ellipsis_count": revised.count("……") + revised.count("..."),
         "one_sentence_paragraphs": sum(
@@ -111,11 +171,12 @@ def analyze(revised: str, original: str = "") -> dict:
     if original:
         orig_sents = set(sentences(original))
         identical = [s for s in rev_sents if s in orig_sents]
+        span_len, span_text = longest_common_span_detail(rev_norm, normalize(original))
         report["original_chars_excl_whitespace"] = len(normalize(original))
         report["verbatim_sentences"] = len(identical)
         report["verbatim_rate"] = round(len(identical) / max(len(rev_sents), 1), 3)
-        report["longest_identical_span_chars"] = longest_common_span(
-            rev_norm, normalize(original))
+        report["longest_identical_span_chars"] = span_len
+        report["longest_identical_span_snippet"] = span_text[:80]
         rate = report["verbatim_rate"]
         report["verdict"] = (
             "near-copy: not a real revision" if rate >= 0.5 else
@@ -135,8 +196,8 @@ def main(argv=None) -> int:
                     help="fail if verbatim sentence rate exceeds this (0-1)")
     args = ap.parse_args(argv)
 
-    revised = Path(args.revised).read_text(encoding="utf-8")
-    original = Path(args.original).read_text(encoding="utf-8") if args.original else ""
+    revised = read_text_auto(Path(args.revised))
+    original = read_text_auto(Path(args.original)) if args.original else ""
     r = analyze(revised, original)
 
     if args.json:
