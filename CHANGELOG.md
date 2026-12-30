@@ -2,6 +2,36 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.6.0] - 2026-12-30
+
+### Fixed
+- **Prevented silent false passes in paired & empty-input modes**:
+  - Chapters missing an original counterpart or matching multiple ambiguous same-chapter-number files under `--original-dir` now fail explicitly instead of reporting `PASS`.
+  - Empty or whitespace-only revised drafts, original references, and `--style-ref` files now report clear failure messages instead of producing a `"thorough rewrite"` verdict or `KeyError` crash.
+  - Explicit CLI comparison flags (`--max-verbatim-rate`, `--keep-terms`) now require `--original` or `--original-dir`, while config-only comparison rules emit a skip notice in standalone mode.
+- **Cross-surface Web (`docs/index.html`) and CLI (`novel_check.py`) parity**:
+  - Updated browser punctuation stripping (`PUNCT_RE = /[^\p{L}\p{N}]+/gu`) so CJK curly quotes (`“”`) no longer break 6-gram coverage on merged dialogue lines.
+  - Aligned browser fuzzy sentence similarity with Python's `difflib.SequenceMatcher` algorithm (`sequenceMatcherRatio`), producing identical `effective_copy_rate` and `ngram_copy_rate` across built-in benchmark chapters (`51.1%` on fake revision, `2.1%` on good revision, `100.0%` on merged dialogue).
+- **Positional Chinese year & number normalization**:
+  - Added positional digit-by-digit parsing for Chinese years and room numbers (`一九九八年` ↔ `1998年`, `二〇〇八年` ↔ `2008年`, `三〇二室` ↔ `302室`) while preserving quantity parsing (`三万两` ↔ `3万两`).
+- **Dialogue false-positive elimination**:
+  - Narrowed `CHAT_RESIDUE_RE` in both Python and browser JS so natural spoken replies (`“好的，妈，我明天就回家。”`, `"如果你需要，我可以帮你搬家。"`) pass cleanly while genuine LLM delivery wrappers (`"好的，以下是改写后的正文："`) remain blocked.
+- **Wheel packaging resource bundling**:
+  - Bundled `wordlists/platform_review_hints.json` under `_novel_revision_checker_data` in built wheels and added an explicit error (exit code `2`) if `--builtin-wordlist` is requested when data files are missing.
+
+### Added
+- **Task-oriented result interpretation (`--task proofread|polish|rewrite` & web selector)**:
+  - Reports neutral objective overlap bands when unspecified; tailors review priorities for `proofread` (校对), `polish` (润色), and `rewrite` (重写).
+  - `proofread` mode automatically relaxes config-only `max_verbatim_rate` thresholds so high-overlap proofreading is not urged to rewrite.
+- **Side-by-side fact & context locator (`fact_review_pairs` in CLI, HTML report, and browser checker)**:
+  - Pairs original and revised sentences with line numbers (or `"待定位"` / `unlocated` when no reliable match exists) for dropped/changed numbers (`number_change`), missing names/terms (`entity_missing`), same-sentence participant order swaps (`role_order_swap`, e.g. "who lent to whom"), and clause-level negation polarity flips (`negation_flip`, e.g. "did not sign" → "signed").
+- **Zero-manuscript-leakage diagnostic summary (`--feedback-summary` & previewable web box)**:
+  - Exports only version, entry surface, sanitized gate/rule IDs, line numbers, and counts — omitting filenames, paths, prose snippets, character names, story numbers, and matched wordlist terms.
+- **Independent 16-case release verification gate (`scripts/verify_revision_gate.py`)**:
+  - Integrated wheel build, offline wheel installation check, and CLI/Web Node.js parity checks into `.github/workflows/ci.yml` across Linux and Windows.
+- **Clearer UX & honest capability boundaries**:
+  - Added prominent online trial and offline single-file download links, manual intro paragraph boundary control (`导语段数`), clickable line-jump anchors in `docs/index.html`, neutral expression labels, HTML report privacy reminders, and explicit semantic review notices.
+
 ## [0.5.0] - 2026-12-30
 
 ### Added

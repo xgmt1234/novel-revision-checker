@@ -365,12 +365,22 @@ class TestNovelCheckCore(unittest.TestCase):
         r_neg = analyze("陈屿在转让书上签了字。", "陈屿没在转让书上签字。")
         self.assertIn("negation_flip", [p["kind"] for p in r_neg["fact_review_pairs"]])
 
-        # 4. Benign compounds containing 不/别/没/未 must NOT false-trigger negation_flip
+        # 4. Benign compounds and subject-pause commas must NOT false-trigger negation_flip
         r_benign = analyze(
             "陈屿盯着账本，轻轻叹了口气，离开了众人，走向以后的路。",
             "陈屿看着账本，不禁叹了口气，告别了别人，走向未来的路。",
         )
         self.assertNotIn("negation_flip", [p["kind"] for p in r_benign["fact_review_pairs"]])
+        r_comma_pause = analyze(
+            "周伯把声音压成一条线，“账册早让当年的火吞干净了，第七层暗格的铜钥匙，早就不在永安当铺。”",
+            "周伯压低声音，“那份旧账早就封存了，第七层暗格的铜钥匙也不在我手里。”",
+        )
+        self.assertNotIn("negation_flip", [p["kind"] for p in r_comma_pause["fact_review_pairs"]])
+        r_multi_clause_flip = analyze(
+            "临别时，陈屿在店铺转让书上签了字，随后独自推门走进风雪里。",
+            "临走前，陈屿没在店铺转让书上签字，只把铜钥匙留给苏晴保管。",
+        )
+        self.assertIn("negation_flip", [p["kind"] for p in r_multi_clause_flip["fact_review_pairs"]])
 
         # 5. Altered year paired + completely deleted sentence marked as unlocated ("待定位")
         orig_multi = "一九九八年冬夜，陈屿站在当铺门口。\n独孤剑把九万八千两银票藏进暗格。"
@@ -433,6 +443,38 @@ class TestNovelCheckCore(unittest.TestCase):
                 self.assertIn("内置词表缺失", err)
             finally:
                 novel_check.DEFAULT_WORDLIST = orig_wl
+
+    def test_web_js_engine_parity_and_capabilities(self):
+        import shutil
+        import subprocess
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("Node.js not available")
+        repo = Path(__file__).parent.parent
+        html_path = repo / "docs" / "index.html"
+        js = r"""
+const fs = require("node:fs"), vm = require("node:vm"), assert = require("node:assert");
+const html = fs.readFileSync(process.argv[1], "utf8");
+const src = html.split("<script>")[1].split("</script>")[0];
+const cut = src.indexOf('bindFile("origFile"');
+assert(cut > 0, "missing bindFile boundary");
+vm.runInNewContext(src.slice(0, cut) + `
+  const rFact = analyzeWeb(DEMO_FACT_REV, DEMO_FACT_ORIG, 0.85, ["陈屿","周伯","苏晴"], { task: "polish" });
+  const kinds = rFact.factReviewPairs.map(p => p.kind);
+  for (const k of ["number_change", "role_order_swap", "negation_flip", "entity_missing"]) {
+    assert(kinds.includes(k), "missing " + k);
+  }
+  const rProof = analyzeWeb(DEMO_ORIG, DEMO_ORIG, 0.85, [], { task: "proofread" });
+  assert(rProof.verdict.includes("高重合属正常"));
+  const rSec = analyzeWeb("青龙山庄里独孤求败特制名签了88888两。", "青龙山庄里独孤求败特制名没签98765两。", 0.85, ["独孤求败特制名"], { task: "rewrite" });
+  const fb = buildFeedbackSummaryWeb(rSec);
+  for (const c of ["青龙山庄", "独孤求败特制名", "88888", "98765"]) {
+    assert(!fb.includes(c), "leaked " + c);
+  }
+`, { assert });
+"""
+        proc = subprocess.run([node, "-e", js, str(html_path)], capture_output=True, text=True, check=False)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
 
 
 if __name__ == "__main__":

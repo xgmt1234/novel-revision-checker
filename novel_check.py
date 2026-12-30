@@ -520,6 +520,28 @@ def _has_negation(sent: str) -> bool:
     return len(NEG_TOKEN_RE.findall(cleaned)) % 2 == 1
 
 
+def _detect_negation_flip(orig_sent: str, rev_sent: str) -> str:
+    """Compare matched clauses (>=4 chars) to detect polarity flips even inside multi-clause Chinese sentences."""
+    def _clauses(s: str) -> list:
+        parts = [c.strip() for c in re.split(r"[，,；;：:]", s) if len(strip_punct(c)) >= 4]
+        if not parts and len(strip_punct(s)) >= 4:
+            parts = [s]
+        return [(c, strip_punct(c), _bigrams(strip_punct(c)), _has_negation(c)) for c in parts]
+
+    o_cls, r_cls = _clauses(orig_sent), _clauses(rev_sent)
+    if sum(1 for *_, n in o_cls if n) == sum(1 for *_, n in r_cls if n):
+        return ""
+    for _, osk, obg, oneg in o_cls:
+        best_sim, best_rneg = 0.0, None
+        for _, rsk, rbg, rneg in r_cls:
+            csim = sentence_similarity(osk, rsk, obg, rbg, 0.50)
+            if csim > best_sim:
+                best_sim, best_rneg = csim, rneg
+        if best_sim >= 0.58 and best_rneg is not None and oneg != best_rneg:
+            return "原句含否定词而对应改稿未见" if oneg else "对应改稿新增否定词"
+    return ""
+
+
 def _collect_tracked_entities(original: str, revised: str, keep_terms: list, orig_name_counts: Counter) -> list:
     seen, out = set(), []
 
@@ -657,13 +679,14 @@ def build_fact_review_pairs(
                     rrow,
                     f"「{shared[0]}」与「{shared[1]}」先后次序对调",
                 )
-        if sim >= 0.50 and orow["neg"] != rrow["neg"]:
+        neg_detail = _detect_negation_flip(orow["sent"], rrow["sent"])
+        if neg_detail:
             _emit(
                 "negation_flip",
                 "否定词增删变化（请复核语义是否反转）",
                 orow,
                 rrow,
-                "原句含否定词而对应改稿未见" if orow["neg"] else "对应改稿新增否定词",
+                neg_detail,
             )
 
     return pairs[:20]

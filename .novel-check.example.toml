@@ -1,6 +1,9 @@
 # novel-revision-checker 项目级默认配置示例
 # 复制为项目根目录下的 .novel-check.toml 即可自动生效（命令行参数优先级高于本文件）
 
+# 可选改稿任务视角: "proofread" (校对，自动跳过配置里的 max_verbatim_rate) | "polish" (润色) | "rewrite" (重写)
+# task = "rewrite"
+
 min_chars = 2100
 max_verbatim_rate = 0.20
 max_ai_density = 8.0
@@ -13,9 +16,9 @@ builtin_wordlist = true
 # style_ref = "docs/style_sample.txt"
 # wordlist = "wordlists/my_platform_rules.json"
 
-# 需重点保真、防止 AI 改稿漏丢的角色名/关键设定词
+# 需重点保真、防止改稿漏丢的角色名/关键设定词
 keep_terms = ["林默", "苏晴"]
 
-# 追加自定义 AI 套话词，或屏蔽本书刻意使用的词
+# 追加自定义常见套话词，或屏蔽本书刻意使用的词
 extra_ai_markers = ["深邃的眼眸", "嘴角微扬"]
 ignore_ai_markers = ["淡淡"]

@@ -32,12 +32,21 @@ jobs:
       - name: Run direct test script
         run: python tests/test_novel_check.py
 
-      - name: Smoke test CLI on examples
+      - name: Build wheel and run 16-case release verification gate
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip "setuptools>=61.0" wheel
+          python -m pip wheel . --no-deps --no-build-isolation -w dist
+          python scripts/verify_revision_gate.py --wheel dist/*.whl
+
+      - name: Smoke test CLI modes on examples
         shell: bash
         run: |
           python novel_check.py --version
-          python novel_check.py examples/ch01_good_revision.txt --original examples/ch01_original.txt --style-ref examples/style_reference.txt --builtin-wordlist --keep-terms "陈屿,周伯" --min-chars 400 --max-verbatim-rate 0.2 --fail-on-blocking --no-config
-          if python novel_check.py examples/ch01_fake_revision.txt --original examples/ch01_original.txt --max-verbatim-rate 0.3 --fail-on-blocking --no-config; then
+          python novel_check.py examples/ch01_good_revision.txt --original examples/ch01_original.txt --task rewrite --style-ref examples/style_reference.txt --builtin-wordlist --keep-terms "陈屿,周伯" --min-chars 400 --max-verbatim-rate 0.2 --fail-on-blocking --no-config
+          python novel_check.py examples/ch01_original.txt --original examples/ch01_original.txt --task proofread --fail-on-blocking --no-config
+          python novel_check.py examples/ch01_good_revision.txt --original examples/ch01_original.txt --feedback-summary --no-config
+          if python novel_check.py examples/ch01_fake_revision.txt --original examples/ch01_original.txt --task rewrite --max-verbatim-rate 0.3 --fail-on-blocking --no-config; then
             echo "Expected fake revision to fail gates" >&2
             exit 1
           fi
