@@ -32,6 +32,48 @@ def _run_cli(argv):
 
 
 class TestNovelCheckCore(unittest.TestCase):
+    def test_spoken_reply_vs_editor_note(self):
+        for line in ("“好的，妈，我明天就回家。”", "如果你需要，我可以帮你搬家。"):
+            self.assertFalse(analyze(line)["blocking_issues"])
+        self.assertEqual(analyze("好的，以下是改写后的正文：")["blocking_issues"][0]["code"], "chat_residue")
+
+    def test_year_forms(self):
+        self.assertIn("1998年", extract_key_numbers("一九九八年"))
+        self.assertIn("2008年", extract_key_numbers("二〇〇八年"))
+        self.assertIn("302室", extract_key_numbers("三〇二室"))
+        self.assertEqual(analyze("二零零八年。", "一九九八年。")["lost_numbers"], ["一九九八年"])
+
+    def test_missing_or_ambiguous_original_is_not_passed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old = Path(tmp) / "old"
+            new = Path(tmp) / "new"
+            old.mkdir()
+            new.mkdir()
+            (new / "ch02.txt").write_text("他在门边等着。", encoding="utf-8")
+            code, out, _ = _run_cli([str(new), "--original-dir", str(old), "--no-config", "--json"])
+            self.assertEqual(code, 1)
+            self.assertEqual(json.loads(out)["summary"]["passed"], 0)
+            # Ambiguous same-chapter candidates in orig_dir must also fail
+            (old / "第02章_甲.txt").write_text("他在门边等着。", encoding="utf-8")
+            (old / "第02章_乙.txt").write_text("他在门边等着。", encoding="utf-8")
+            code2, out2, _ = _run_cli([str(new), "--original-dir", str(old), "--no-config", "--json"])
+            self.assertEqual(code2, 1)
+            p2 = json.loads(out2)
+            self.assertEqual(p2["summary"]["passed"], 0)
+            self.assertIn("候选", p2["chapters"][0]["gate_failures"][0])
+
+    def test_empty_input_cli_modes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            draft, empty = Path(tmp) / "a.txt", Path(tmp) / "empty.txt"
+            draft.write_text("他在门外等她。", encoding="utf-8")
+            empty.write_text("", encoding="utf-8")
+            for a, b in ((draft, empty), (empty, draft)):
+                code, out, _ = _run_cli([str(a), "--original", str(b), "--no-config"])
+                self.assertEqual(code, 1)
+                self.assertNotIn("thorough rewrite", out)
+            code_single, _, _ = _run_cli([str(empty), "--no-config"])
+            self.assertEqual(code_single, 1)
+
     def test_verbatim_rate(self):
         orig = "他推开门走了进去。屋里很安静。她抬起头看着他。"
         rev = "他推开门走了进去。屋里静得能听见呼吸。她抬眼，望向他。"

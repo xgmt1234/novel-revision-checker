@@ -27,7 +27,7 @@ try:
 except ModuleNotFoundError:  # pragma: no cover - Python 3.9/3.10 fallback
     tomllib = None
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 
 SENT_END = re.compile(r"(?:[。！？!?…]+|\.{3,})[”’」』\"'）】》]*")
 PUNCT_RE = re.compile(r"[\s\W_]+", re.UNICODE)
@@ -47,14 +47,18 @@ TRAILER_ENDINGS = [
     "真正的较量", "风暴才刚刚", "属于他的时代", "属于她的时代",
 ]
 CHAT_RESIDUE_RE = re.compile(
-    r"(?:好的[，,。!！]|以下是(?:改写|修改|润色)|改写如下|修改说明[:：]|"
-    r"润色后的?正文|作为一个?AI|如果你需要|我可以帮你|\[待补充\]|\[此处[^\]]{0,15}\]|\bTODO\b|\bTBD\b)"
+    r"(?:(?:好的|当然可以)[，,。!！]\s*(?=以下是|这里是|我将为你(?:修改|润色|改写)|已经为你)|"
+    r"以下是(?:改写|修改|润色)|改写如下|修改说明[:：]|"
+    r"润色后的?正文|作为一个?AI|(?:如果你需要|我可以帮你)(?:继续|进一步)?(?:改写|润色|扩写|改稿|调整)|"
+    r"希望这版(?:改稿|改写|润色)符合|\[待补充\]|\[此处[^\]]{0,15}\]|\bTODO\b|\bTBD\b)"
 )
 META_DISCOURSE_RE = re.compile(
     r"(?:前文提到|上一?章(?:提到|所述|中)|本章主要|此处埋下伏笔|伏笔待回收|后续剧情将|（注[:：]|\(注[:：])"
 )
 NUMBER_TOKEN_RE = re.compile(
-    r"第[零一二两三四五六七八九十百千万\d]+[章回卷层重阶境级排号楼名次天年]"
+    r"第?[零〇一二两三四五六七八九]{4}年"
+    r"|[零〇一二三四五六七八九]{2,6}(?:年|号|室|房)"
+    r"|第[零一二两三四五六七八九十百千万\d]+[章回卷层重阶境级排号楼名次天年]"
     r"|\d+(?:\.\d+)?[万千百亿]+(?:年|月|日|天|岁|两|钱|文|元|块|层|重|阶|境|级|品|米|里|丈|斤|人|名|个|次|倍|成|号|楼)?"
     r"|\d+(?:\.\d+)?(?:%|年|月|日|天|岁|时|刻|两|钱|文|元|块|层|重|阶|境|级|品|米|里|丈|寸|斤|人|名|个|次|倍|成|号|楼)"
     r"|\d{2,}"
@@ -71,9 +75,11 @@ NAME_STOPWORDS = {
     "猛地", "连忙", "随即", "立刻", "顿时", "不禁", "不由", "随后", "只见",
     "此时", "此刻", "这时", "那人", "此人", "有人", "无人", "所有人", "旁人",
 }
-ZH_DIGITS = {"零": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
+ZH_DIGITS = {"零": 0, "〇": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
 ZH_UNITS = {"十": 10, "百": 100, "千": 1000, "万": 10000, "亿": 100000000}
-DEFAULT_WORDLIST = Path(__file__).resolve().parent / "wordlists" / "platform_review_hints.json"
+_HERE = Path(__file__).resolve().parent
+_DATA = _HERE / "_novel_revision_checker_data"
+DEFAULT_WORDLIST = (_DATA if _DATA.is_dir() else _HERE / "wordlists") / "platform_review_hints.json"
 
 
 def read_text_auto(path: Path) -> str:
@@ -241,6 +247,10 @@ def _zh_to_int(s: str):
 
 
 def _canonical_num(tok: str) -> str:
+    pos_digits = re.fullmatch(r"(第?)([零〇一二两三四五六七八九]{2,6})(年|号|室|房)", tok)
+    if pos_digits:
+        digits = "".join(str(ZH_DIGITS[ch]) for ch in pos_digits[2])
+        return f"{pos_digits[1]}{int(digits)}{pos_digits[3]}"
     m = re.match(
         r"^(第?)(\d+(?:\.\d+)?|[零一二两三四五六七八九十百千万亿]+?)([万千百亿]?)"
         r"(%|年|月|日|天|岁|时|刻|两|钱|文|元|块|层|重|阶|境|级|品|米|里|丈|寸|斤|人|名|个|次|倍|成|号|楼|章|回|卷|排)?$",
@@ -552,7 +562,7 @@ def analyze(
     if wordlist:
         report["review_hints"] = scan_wordlist(revised, wordlist)
 
-    if original:
+    if original and original.strip() and rev_chars:
         orig_norm = normalize(original)
         orig_chars = len(orig_norm)
         orig_sents_list = sentences(original)
@@ -655,20 +665,30 @@ def collect_chapter_files(inputs: list) -> list:
     return files
 
 
-def pair_original_file(rev_path: Path, orig_dir: Path):
+def pair_original_file_detail(rev_path: Path, orig_dir: Path) -> tuple:
     exact = orig_dir / rev_path.name
     if exact.is_file():
-        return exact
+        return exact, None
     for ext in (".txt", ".md"):
         cand = orig_dir / (rev_path.stem + ext)
         if cand.is_file():
-            return cand
+            return cand, None
     ck = _chapter_key(rev_path)
     if ck is not None:
-        matches = [f for f in orig_dir.iterdir() if f.is_file() and f.suffix.lower() in (".txt", ".md") and _chapter_key(f) == ck]
+        matches = sorted(
+            [f for f in orig_dir.iterdir() if f.is_file() and f.suffix.lower() in (".txt", ".md") and _chapter_key(f) == ck],
+            key=_natural_key,
+        )
         if len(matches) == 1:
-            return matches[0]
-    return None
+            return matches[0], None
+        if len(matches) > 1:
+            names = "、".join(m.name for m in matches[:3])
+            return None, f"未匹配到唯一原稿（同章号存在 {len(matches)} 个候选: {names}），未执行对照"
+    return None, "未匹配到唯一原稿，未执行对照"
+
+
+def pair_original_file(rev_path: Path, orig_dir: Path):
+    return pair_original_file_detail(rev_path, orig_dir)[0]
 
 
 def evaluate_gates(r: dict, has_original: bool, *, min_chars=None, max_verbatim_rate=None, max_ai_density=None, fail_on_blocking=False) -> list:
@@ -925,15 +945,25 @@ def main(argv=None) -> int:
 
     wordlist = {}
     if args.builtin_wordlist or cfg.get("builtin_wordlist"):
-        if DEFAULT_WORDLIST.is_file():
-            wordlist.update(load_wordlist(DEFAULT_WORDLIST))
+        if not DEFAULT_WORDLIST.is_file():
+            print("ERROR: 内置词表缺失，请检查安装包，或关闭内置词表并使用 --wordlist 指定文件。", file=sys.stderr)
+            return 2
+        wordlist.update(load_wordlist(DEFAULT_WORDLIST))
     wl_path = _resolve_path(args.wordlist, "wordlist")
     if wl_path:
         for cat, terms in load_wordlist(wl_path).items():
             wordlist.setdefault(cat, []).extend(terms)
 
     ref_path = _resolve_path(args.style_ref, "style_ref")
-    style_ref_text = read_text_auto(ref_path) if ref_path else ""
+    style_ref_text = ""
+    if ref_path:
+        if not ref_path.is_file():
+            print(f"ERROR: style reference file not found: {ref_path}", file=sys.stderr)
+            return 2
+        style_ref_text = read_text_auto(ref_path)
+        if not style_ref_text.strip():
+            print(f"ERROR: style reference file is empty: {ref_path}", file=sys.stderr)
+            return 2
 
     files = collect_chapter_files(args.revised)
     if not files:
@@ -942,10 +972,29 @@ def main(argv=None) -> int:
     is_batch = len(files) > 1 or any(Path(p).is_dir() for p in args.revised)
     orig_dir = Path(args.original_dir) if args.original_dir else None
 
+    if args.original and (is_batch or orig_dir is not None):
+        print("ERROR: --original 仅适用于单章，且不能与 --original-dir 同用。", file=sys.stderr)
+        return 2
+    if (orig_dir and not orig_dir.is_dir()) or (args.original and not Path(args.original).is_file()):
+        print("ERROR: 请检查原稿文件或原稿目录路径。", file=sys.stderr)
+        return 2
+    wants_comparison = bool(args.original or orig_dir)
+    if not wants_comparison and (args.max_verbatim_rate is not None or args.keep_terms):
+        print("ERROR: 指定相似率上限或必保专名时须提供 --original 或 --original-dir。", file=sys.stderr)
+        return 2
+    if not wants_comparison and (max_verbatim_rate is not None or keep_terms):
+        print("提示: 单稿模式未执行配置中的原稿对照项。", file=sys.stderr)
+
     items = []
     for fpath in files:
         rev_text = read_text_auto(fpath)
-        orig_path = Path(args.original) if (args.original and not is_batch) else (pair_original_file(fpath, orig_dir) if orig_dir else None)
+        pair_err = None
+        if args.original and not is_batch:
+            orig_path = Path(args.original)
+        elif orig_dir:
+            orig_path, pair_err = pair_original_file_detail(fpath, orig_dir)
+        else:
+            orig_path = None
         orig_text = read_text_auto(orig_path) if orig_path else ""
         r = analyze(
             rev_text, orig_text,
@@ -953,8 +1002,14 @@ def main(argv=None) -> int:
             extra_ai_markers=extra_ai, ignore_ai_markers=ignore_ai, keep_terms=keep_terms,
             wordlist=wordlist or None, style_ref=style_ref_text,
         )
-        fails = evaluate_gates(r, bool(orig_text), min_chars=min_chars, max_verbatim_rate=max_verbatim_rate,
+        fails = evaluate_gates(r, "effective_copy_rate" in r, min_chars=min_chars, max_verbatim_rate=max_verbatim_rate,
                                max_ai_density=max_ai_density, fail_on_blocking=fail_on_blocking)
+        if not rev_text.strip():
+            fails.append("改稿为空，未完成核查")
+        if wants_comparison and orig_path is None:
+            fails.append(pair_err or "未匹配到唯一原稿，未执行对照")
+        elif orig_path and not orig_text.strip():
+            fails.append("原稿为空，未执行对照")
         items.append({"name": fpath.name, "path": str(fpath), "original_path": str(orig_path) if orig_path else None,
                       "revised_text": rev_text, "report": r, "gate_failures": fails})
 
@@ -980,14 +1035,14 @@ def main(argv=None) -> int:
             }
             print(json.dumps(payload, ensure_ascii=False, indent=2))
     elif not is_batch:
-        print(format_text_report(items[0]["report"], bool(items[0]["original_path"])))
+        print(format_text_report(items[0]["report"], "effective_copy_rate" in items[0]["report"]))
     else:
         total_chars = sum(x["report"]["chars_excl_whitespace"] for x in items)
         rates = [x["report"]["effective_copy_rate"] for x in items if "effective_copy_rate" in x["report"]]
         for x in items:
             r = x["report"]
             status = "PASS" if not x["gate_failures"] else "FAIL"
-            cp = f"相似 {r['effective_copy_rate']:.1%}({r['verdict']})" if "effective_copy_rate" in r else "无原稿对照"
+            cp = f"相似 {r['effective_copy_rate']:.1%}({r['verdict']})" if "effective_copy_rate" in r else ("未执行原稿对照" if wants_comparison else "无原稿对照")
             print(f"[{status}] {x['name']} | {r['chars_excl_whitespace']}字 | {cp} | CV {r['sentence_len_cv']} | "
                   f"AI {r['ai_marker_density_per_1k']}/千字 | 导语重 {len(r['intro_body_duplicates'])} | 阻断 {len(r['blocking_issues'])}")
             for f in x["gate_failures"]:

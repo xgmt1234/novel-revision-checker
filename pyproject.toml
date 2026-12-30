@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "novel-revision-checker"
-version = "0.5.0"
-description = "Zero-dependency deterministic QA gate for Chinese web-novel revisions (anti-near-copy, fidelity preservation, hard degeneration blockers, style comparison, and standalone HTML diff reports)."
+version = "0.6.0"
+description = "Zero-dependency deterministic QA gate for Chinese web-novel revisions (anti-near-copy, side-by-side fact review, task modes, sanitized feedback summary, and standalone HTML diff reports)."
 readme = "README.md"
 license = {text = "MIT"}
 requires-python = ">=3.9"
@@ -31,7 +31,7 @@ classifiers = [
 dependencies = []
 
 [project.urls]
-Homepage = "https://github.com/xgmt1234/novel-revision-checker"
+Homepage = "https://xgmt1234.github.io/novel-revision-checker/"
 Repository = "https://github.com/xgmt1234/novel-revision-checker"
 Issues = "https://github.com/xgmt1234/novel-revision-checker/issues"
 
@@ -40,3 +40,10 @@ novel-check = "novel_check:main"
 
 [tool.setuptools]
 py-modules = ["novel_check"]
+packages = ["_novel_revision_checker_data"]
+
+[tool.setuptools.package-dir]
+_novel_revision_checker_data = "wordlists"
+
+[tool.setuptools.package-data]
+_novel_revision_checker_data = ["platform_review_hints.json"]

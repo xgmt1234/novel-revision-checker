@@ -125,13 +125,13 @@ const AI_MARKERS = [
 const EMOTION_TAGS = ["怒道","悲痛欲绝","娇嗔","冷冷地说道","淡淡地说道","愤怒地说道","激动地说道"];
 const TRAILER_ENDINGS = ["才刚刚开始","没人知道","一切都变了","命运的齿轮","真正的较量","风暴才刚刚","属于他的时代","属于她的时代"];
 const SENT_END = /(?:[。！？!?…]+|\.{3,})[”’」』"'）】》]*/g;
-const PUNCT_RE = /[\s\u3000-\u303F\uFF00-\uFFEF!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~—…·]+/g;
+const PUNCT_RE = /[^\p{L}\p{N}]+/gu;
 const INTRO_MARK_RE = /^(?:【?\s*(?:导语|简介|引子|楔子)\s*】?[:：]?)\s*$/;
 const BODY_MARK_RE = /^(?:【?\s*正文\s*】?[:：]?|第[零一二三四五六七八九十百千万\d]+[章节回].*|[-—=*]{3,})\s*$/;
-const CHAT_RESIDUE_RE = /(?:好的[，,。!！]|以下是(?:改写|修改|润色)|改写如下|修改说明[:：]|润色后的?正文|作为一个?AI|如果你需要|我可以帮你|\[待补充\]|\[此处[^\]]{0,15}\]|\bTODO\b|\bTBD\b)/;
+const CHAT_RESIDUE_RE = /(?:(?:好的|当然可以)[，,。!！]\s*(?=以下是|这里是|我将为你(?:修改|润色|改写)|已经为你)|以下是(?:改写|修改|润色)|改写如下|修改说明[:：]|润色后的?正文|作为一个?AI|(?:如果你需要|我可以帮你)(?:继续|进一步)?(?:改写|润色|扩写|改稿|调整)|希望这版(?:改稿|改写|润色)符合|\[待补充\]|\[此处[^\]]{0,15}\]|\bTODO\b|\bTBD\b)/;
 const META_DISCOURSE_RE = /(?:前文提到|上一?章(?:提到|所述|中)|本章主要|此处埋下伏笔|伏笔待回收|后续剧情将|（注[:：]|\(注[:：])/;
-const NUM_RE = /第[零一二两三四五六七八九十百千万\d]+[章回卷层重阶境级排号楼名次天年]|\d+(?:\.\d+)?[万千百亿]+(?:年|月|日|天|岁|两|钱|文|元|块|层|重|阶|境|级|品|米|里|丈|斤|人|名|个|次|倍|成|号|楼)?|\d+(?:\.\d+)?(?:%|年|月|日|天|岁|时|刻|两|钱|文|元|块|层|重|阶|境|级|品|米|里|丈|寸|斤|人|名|个|次|倍|成|号|楼)|\d{2,}|[零一二两三四五六七八九十百千万亿]+?(?:两|年|月|日|天|岁|元|块|层|重|阶|境|级|品|米|里|丈|斤|倍|成)/g;
-const ZH_DIG = {零:0,一:1,二:2,两:2,三:3,四:4,五:5,六:6,七:7,八:8,九:9};
+const NUM_RE = /第?[零〇一二两三四五六七八九]{4}年|[零〇一二三四五六七八九]{2,6}(?:年|号|室|房)|第[零一二两三四五六七八九十百千万\d]+[章回卷层重阶境级排号楼名次天年]|\d+(?:\.\d+)?[万千百亿]+(?:年|月|日|天|岁|两|钱|文|元|块|层|重|阶|境|级|品|米|里|丈|斤|人|名|个|次|倍|成|号|楼)?|\d+(?:\.\d+)?(?:%|年|月|日|天|岁|时|刻|两|钱|文|元|块|层|重|阶|境|级|品|米|里|丈|寸|斤|人|名|个|次|倍|成|号|楼)|\d{2,}|[零一二两三四五六七八九十百千万亿]+?(?:两|年|月|日|天|岁|元|块|层|重|阶|境|级|品|米|里|丈|斤|倍|成)/g;
+const ZH_DIG = {零:0,〇:0,一:1,二:2,两:2,三:3,四:4,五:5,六:6,七:7,八:8,九:9};
 const ZH_UNIT = {十:10,百:100,千:1000,万:10000,亿:100000000};
 
 function esc(s) {
@@ -183,17 +183,44 @@ function bigrams(s) {
   return set;
 }
 
-function lcsSimilarity(a, b) {
-  const n = a.length, m = b.length;
-  if (!n || !m) return 0;
-  let prev = new Uint16Array(m + 1), cur = new Uint16Array(m + 1);
-  for (let i = 1; i <= n; i++) {
-    for (let j = 1; j <= m; j++) {
-      cur[j] = a[i - 1] === b[j - 1] ? prev[j - 1] + 1 : (prev[j] > cur[j - 1] ? prev[j] : cur[j - 1]);
-    }
-    const tmp = prev; prev = cur; cur = tmp; cur.fill(0);
+function sequenceMatcherRatio(a, b) {
+  const la = a.length, lb = b.length;
+  if (!la || !lb) return 0;
+  const b2j = new Map();
+  for (let j = 0; j < lb; j++) {
+    const ch = b[j];
+    let arr = b2j.get(ch);
+    if (!arr) { arr = []; b2j.set(ch, arr); }
+    arr.push(j);
   }
-  return (2 * prev[m]) / (n + m);
+  const queue = [[0, la, 0, lb]];
+  let matches = 0;
+  while (queue.length) {
+    const [alo, ahi, blo, bhi] = queue.pop();
+    let besti = alo, bestj = blo, bestsize = 0;
+    let j2len = new Map();
+    for (let i = alo; i < ahi; i++) {
+      const newj2len = new Map();
+      const idxs = b2j.get(a[i]);
+      if (idxs) {
+        for (let idx = 0; idx < idxs.length; idx++) {
+          const j = idxs[idx];
+          if (j < blo) continue;
+          if (j >= bhi) break;
+          const k = (j2len.get(j - 1) || 0) + 1;
+          newj2len.set(j, k);
+          if (k > bestsize) { besti = i - k + 1; bestj = j - k + 1; bestsize = k; }
+        }
+      }
+      j2len = newj2len;
+    }
+    if (bestsize > 0) {
+      matches += bestsize;
+      if (alo < besti && blo < bestj) queue.push([alo, besti, blo, bestj]);
+      if (besti + bestsize < ahi && bestj + bestsize < bhi) queue.push([besti + bestsize, ahi, bestj + bestsize, bhi]);
+    }
+  }
+  return (2 * matches) / (la + lb);
 }
 
 function sentSim(skA, skB, bgA, bgB, th) {
@@ -204,7 +231,7 @@ function sentSim(skA, skB, bgA, bgB, th) {
   let inter = 0;
   bgA.forEach(g => { if (bgB.has(g)) inter++; });
   if ((2 * inter) / (bgA.size + bgB.size) < Math.max(0, th - 0.25)) return 0;
-  return lcsSimilarity(skA, skB);
+  return sequenceMatcherRatio(skA, skB);
 }
 
 function longestCommonSpan(a, b) {
@@ -265,6 +292,13 @@ function extractNumbers(text) {
   while ((m = NUM_RE.exec(text)) !== null) {
     const tok = m[0];
     if (tok.length === 2 && "一两".includes(tok[0]) && "天年次个人声瞬刻".includes(tok[1])) continue;
+    const posDig = tok.match(/^(第?)([零〇一二两三四五六七八九]{2,6})(年|号|室|房)$/);
+    if (posDig) {
+      const digits = Array.from(posDig[2], ch => ZH_DIG[ch]).join("");
+      const key = `${posDig[1]}${Number(digits)}${posDig[3]}`;
+      if (!map.has(key)) map.set(key, tok);
+      continue;
+    }
     const pm = tok.match(/^(第?)(\d+(?:\.\d+)?|[零一二两三四五六七八九十百千万亿]+?)([万千百亿]?)(%|年|月|日|天|岁|时|刻|两|钱|文|元|块|层|重|阶|境|级|品|米|里|丈|寸|斤|人|名|个|次|倍|成|号|楼|章|回|卷|排)?$/);
     let key = tok;
     if (pm) {
