@@ -151,6 +151,13 @@ console.log(JSON.stringify(out));"""
 
 
 def main():
+    for stream in (sys.stdout, sys.stderr):
+        reconf = getattr(stream, "reconfigure", None)
+        if reconf:
+            try:
+                reconf(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--repo", type=Path, default=Path.cwd(), help="可信的项目源码目录")
     cli.add_argument("--wheel", type=Path, help="可选，本地构建的 .whl 文件")
