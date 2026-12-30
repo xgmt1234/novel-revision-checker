@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [0.5.0] - 2026-12-30
 
 ### Added
 - **Two-sided revision contract**:
@@ -21,7 +21,7 @@ All notable changes to this project will be documented in this file.
 - Removed tracked `__pycache__/*.pyc` artifacts and added `.gitignore`.
 - Fixed Chinese sentence splitting so closing quotes (`”」』`) and multi-character ellipses (`……`) stay attached to their sentence.
 - Fixed overlapping AI marker double-counting (e.g., `嘴角勾起一抹` no longer also increments `嘴角勾起`).
-- Added automatic file encoding detection (`UTF-8`, `UTF-8-BOM`, `GB18030/GBK`, `UTF-16`) for Windows novel-writing editors.
+- Added automatic file encoding detection (`UTF-8`, `UTF-8-BOM`, `GB18030/GBK`, `UTF-16`) for Windows novel-writing editors and UTF-8 `stdout`/`stderr` reconfiguration for Windows consoles.
 - Converted `tests/test_novel_check.py` to standard-library `unittest` (21 tests passing via both `python3 -m unittest` and direct execution).
 
 ## [0.2.0] - 2026-12-30
