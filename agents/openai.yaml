@@ -1,0 +1,4 @@
+display_name: "Novel Revision Checker"
+short_description: "Zero-dependency Chinese web-novel revision QA gate catching near-copy edits, dropped canon facts, AI leakage and pacing issues."
+default_prompt: "Run novel_check.py on my revised chapter against the original draft with --fail-on-blocking and report exact verified metrics and line-level issues."
+allow_implicit_invocation: true

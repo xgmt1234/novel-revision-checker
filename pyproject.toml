@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "novel-revision-checker"
+version = "0.5.0"
+description = "Zero-dependency deterministic QA gate for Chinese web-novel revisions (anti-near-copy, fidelity preservation, hard degeneration blockers, style comparison, and standalone HTML diff reports)."
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.9"
+authors = [
+  {name = "xgmt1234"}
+]
+keywords = ["chinese", "web-novel", "revision", "qa", "prose-linter", "ai-writing", "agent-skill"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Console",
+  "Intended Audience :: End Users/Desktop",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Natural Language :: Chinese (Simplified)",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.9",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Text Processing :: Linguistic",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/xgmt1234/novel-revision-checker"
+Repository = "https://github.com/xgmt1234/novel-revision-checker"
+Issues = "https://github.com/xgmt1234/novel-revision-checker/issues"
+
+[project.scripts]
+novel-check = "novel_check:main"
+
+[tool.setuptools]
+py-modules = ["novel_check"]
