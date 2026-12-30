@@ -59,6 +59,14 @@ class TestNovelCheckCore(unittest.TestCase):
         self.assertEqual(r["near_verbatim_sentences"], 1)
         self.assertEqual(r["near_verbatim_matches"][0]["kind"], "near_copy")
 
+    def test_sentence_merge_caught_by_ngram_coverage(self):
+        orig = "屋里只亮着一盏黄灯泡。周伯坐在高柜后头翻账本，老花镜滑到鼻尖上。"
+        rev = "屋里只亮着一盏黄灯泡；老人坐在高柜后头翻账本，老花镜滑到鼻尖上！"
+        r = analyze(rev, orig)
+        self.assertGreaterEqual(r["ngram_copy_rate"], 0.8)
+        self.assertGreaterEqual(r["effective_copy_rate"], 0.8)
+        self.assertTrue(r["verdict"].startswith("near-copy"))
+
     def test_duplicates(self):
         r = analyze("他笑了笑没有说话。他笑了笑没有说话。她转身离开了。")
         self.assertEqual(len(r["duplicate_sentences"]), 1)

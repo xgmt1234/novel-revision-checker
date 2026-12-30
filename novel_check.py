@@ -206,6 +206,19 @@ def sentence_similarity(skel_a: str, skel_b: str, bg_a: set, bg_b: set, threshol
     return difflib.SequenceMatcher(None, skel_a, skel_b).ratio()
 
 
+def ngram_copy_coverage(revised: str, original: str, n: int = 6) -> float:
+    """Fraction of punctuation-stripped chars covered by n-grams copied verbatim from original."""
+    rs, os_ = strip_punct(revised), strip_punct(original)
+    if len(rs) < n or len(os_) < n:
+        return 0.0
+    og = {os_[i:i + n] for i in range(len(os_) - n + 1)}
+    cov = [False] * len(rs)
+    for i in range(len(rs) - n + 1):
+        if rs[i:i + n] in og:
+            cov[i:i + n] = [True] * n
+    return round(sum(cov) / len(rs), 3)
+
+
 def _zh_to_int(s: str):
     if s.isdigit():
         return int(s)
@@ -575,7 +588,9 @@ def analyze(
         n_sents = max(len(rev_sents), 1)
         verbatim_rate = round(len(exact_hits) / n_sents, 3)
         near_rate = round(len(near_hits) / n_sents, 3)
-        effective_rate = round((len(exact_hits) + len(near_hits)) / n_sents, 3)
+        sent_copy_rate = round((len(exact_hits) + len(near_hits)) / n_sents, 3)
+        ngram_rate = ngram_copy_coverage(revised, original, n=6)
+        effective_rate = max(sent_copy_rate, ngram_rate)
 
         orig_nums, rev_nums = extract_key_numbers(original), extract_key_numbers(revised)
         lost_numbers = [orig_nums[k] for k in orig_nums if k not in rev_nums]
@@ -593,6 +608,7 @@ def analyze(
             "verbatim_rate": verbatim_rate,
             "near_verbatim_sentences": len(near_hits),
             "near_verbatim_rate": near_rate,
+            "ngram_copy_rate": ngram_rate,
             "effective_copy_rate": effective_rate,
             "verbatim_matches": [h["sentence"] for h in exact_hits],
             "near_verbatim_matches": near_hits,
@@ -679,6 +695,7 @@ def format_text_report(r: dict, has_original: bool) -> str:
         lines.append(
             f"与原文逐句相同: {r['verbatim_sentences']}/{r['sentences']} = {r['verbatim_rate']:.1%}"
             f"  近抄/换标点: {r['near_verbatim_sentences']} ({r['near_verbatim_rate']:.1%})"
+            f"  6-gram字面覆盖: {r['ngram_copy_rate']:.1%}"
             f"  综合相似率: {r['effective_copy_rate']:.1%}  → {r['verdict']}"
         )
         snip = f"（「{r['longest_identical_span_snippet']}」)" if r.get("longest_identical_span_snippet") else ""
