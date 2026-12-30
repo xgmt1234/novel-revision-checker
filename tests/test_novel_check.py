@@ -1,19 +1,34 @@
+import io
+import json
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from novel_check import (
+    DEFAULT_WORDLIST,
+    _parse_toml_fallback,
     analyze,
     check_intro_duplication,
     extract_key_numbers,
+    load_config,
+    load_wordlist,
     longest_common_span,
     longest_common_span_detail,
     main,
+    pair_original_file,
     read_text_auto,
     sentences,
 )
+
+
+def _run_cli(argv):
+    out, err = io.StringIO(), io.StringIO()
+    with redirect_stdout(out), redirect_stderr(err):
+        code = main(argv)
+    return code, out.getvalue(), err.getvalue()
 
 
 class TestNovelCheckCore(unittest.TestCase):
@@ -82,7 +97,7 @@ class TestNovelCheckCore(unittest.TestCase):
                 p.write_bytes(sample.replace("\n", "\r\n").encode(enc))
                 self.assertEqual(read_text_auto(p), sample)
 
-    def test_intro_body_duplication_explicit_and_auto(self):
+    def test_intro_body_duplication(self):
         text = (
             "导语：\n"
             "暴雨砸在青石板上，陈屿攥着半张染血的当票站在当铺门口。\n"
@@ -107,7 +122,6 @@ class TestNovelCheckCore(unittest.TestCase):
         nums = extract_key_numbers(orig)
         self.assertIn("30000两", nums)
         r = analyze(rev, orig, keep_terms=["青铜钥匙"])
-        # 30000两 is preserved via 3万两 equivalence; 1998年 and 第7层 are lost
         self.assertIn("1998年", r["lost_numbers"])
         self.assertIn("第七层", r["lost_numbers"])
         self.assertNotIn("三万两", r["lost_numbers"])
@@ -139,18 +153,112 @@ class TestNovelCheckCore(unittest.TestCase):
     def test_burstiness_cv_difference(self):
         uniform = "他走过去打开了房门。她转过身看着他的脸。桌上的茶杯已经凉透。窗外的风声越来越大。"
         varied = "门开了。他靠在潮湿发霉的门框边，盯着地板上那一串一直延伸到楼梯拐角的泥脚印，半晌没动弹。风卷进屋。茶早就凉了。"
-        r_uni = analyze(uniform)
-        r_var = analyze(varied)
-        self.assertLess(r_uni["sentence_len_cv"], r_var["sentence_len_cv"])
+        self.assertLess(analyze(uniform)["sentence_len_cv"], analyze(varied)["sentence_len_cv"])
 
-    def test_cli_gates_exit_codes(self):
+    def test_wordlist_builtin_and_custom_txt(self):
+        self.assertTrue(DEFAULT_WORDLIST.is_file())
+        wl = load_wordlist(DEFAULT_WORDLIST)
+        r = analyze("第一章 全网最火的转运符必灵，快加微信领取。", wordlist=wl)
+        cats = {h["category"] for h in r["review_hints"]}
+        self.assertIn("标题党诱导词", cats)
+        self.assertIn("站外导流/无关信息", cats)
+        self.assertIn("封建迷信/伪科学宣扬提示", cats)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            txt_wl = Path(tmp) / "custom.txt"
+            txt_wl.write_text("# comment\n测试类:禁用短语\n裸词提示\n", encoding="utf-8")
+            custom = load_wordlist(txt_wl)
+            r2 = analyze("这里出现了禁用短语和裸词提示。", wordlist=custom)
+            self.assertEqual(len(r2["review_hints"]), 2)
+
+    def test_style_reference_comparison(self):
+        ref = "门开了。“谁？”他压低声音。风卷着雨水灌进窄巷，墙角的灯笼晃了两下灭了。她没答话。"
+        rev = "他缓缓推开门，微微皱起眉头。他顿时觉得空气仿佛凝固。他深吸一口气看着外面。他心中一震愣在原地。"
+        r = analyze(rev, style_ref=ref)
+        sc = r["style_comparison"]
+        self.assertGreater(sc["metrics"]["ai_marker_density_per_1k"]["delta"], 0)
+        self.assertLess(sc["metrics"]["dialogue_ratio"]["delta"], 0)
+        self.assertTrue(len(sc["notes"]) >= 1)
+
+    def test_toml_fallback_and_load_config(self):
+        sample_toml = (
+            '# project defaults\n'
+            'min_chars = 2200\n'
+            'max_verbatim_rate = 0.2\n'
+            'fail_on_blocking = true\n'
+            'keep_terms = ["林默", "苏晴"]\n'
+            'extra_ai_markers = [\n  "深邃的眼眸",\n  "嘴角微扬"\n]\n'
+        )
+        parsed = _parse_toml_fallback(sample_toml)
+        self.assertEqual(parsed["min_chars"], 2200)
+        self.assertEqual(parsed["max_verbatim_rate"], 0.2)
+        self.assertTrue(parsed["fail_on_blocking"])
+        self.assertEqual(parsed["keep_terms"], ["林默", "苏晴"])
+        self.assertEqual(parsed["extra_ai_markers"], ["深邃的眼眸", "嘴角微扬"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / ".novel-check.toml"
+            cfg.write_text(sample_toml, encoding="utf-8")
+            loaded = load_config(cfg)
+            self.assertEqual(loaded["min_chars"], 2200)
+            self.assertEqual(loaded["keep_terms"], ["林默", "苏晴"])
+
+    def test_batch_directory_pairing_and_html_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            orig_dir = Path(tmp) / "orig"
+            rev_dir = Path(tmp) / "rev"
+            orig_dir.mkdir()
+            rev_dir.mkdir()
+            (orig_dir / "第1章.txt").write_text("他推开门走进屋里。桌上放着一封旧信。窗外暴雨倾盆。", encoding="utf-8")
+            (orig_dir / "第2章.txt").write_text("天亮之后集市热闹起来。茶馆里坐满商客。老板擦着柜台。", encoding="utf-8")
+            # Chapter 1 is near-copy; Chapter 2 is genuinely rewritten (and paired via chapter number!)
+            (rev_dir / "ch01_改稿.txt").write_text("他推开门走进屋里！桌上放着一封旧信；窗外暴雨倾盆。", encoding="utf-8")
+            (rev_dir / "ch02_改稿.txt").write_text("晨雾散尽，街口早点摊冒起白烟。挑担货郎排到桥头，老周拎着抹布把榆木柜台擦得发亮。", encoding="utf-8")
+            self.assertEqual(pair_original_file(rev_dir / "ch01_改稿.txt", orig_dir), orig_dir / "第1章.txt")
+            self.assertEqual(pair_original_file(rev_dir / "ch02_改稿.txt", orig_dir), orig_dir / "第2章.txt")
+
+            html_out = Path(tmp) / "batch_report.html"
+            code, out, _ = _run_cli([
+                str(rev_dir), "--original-dir", str(orig_dir),
+                "--max-verbatim-rate", "0.3", "--json", "--html", str(html_out), "--no-config",
+            ])
+            self.assertEqual(code, 1)
+            payload = json.loads(out)
+            self.assertEqual(payload["summary"]["chapters"], 2)
+            self.assertEqual(payload["summary"]["passed"], 1)
+            self.assertEqual(payload["summary"]["failed"], 1)
+            html_text = html_out.read_text(encoding="utf-8")
+            self.assertIn("novel-revision-checker 改稿核查报告", html_text)
+            self.assertIn("hl-near", html_text)
+
+    def test_cli_gates_and_config_override(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / "ch1.txt"
-            p.write_text("好的，以下是改写后的正文：\n他推开门走了进去。屋里很安静。", encoding="utf-8")
-            self.assertEqual(main([str(p), "--min-chars", "10"]), 0)
-            self.assertEqual(main([str(p), "--min-chars", "500"]), 1)
-            self.assertEqual(main([str(p), "--original", str(p), "--max-verbatim-rate", "0.2"]), 1)
-            self.assertEqual(main([str(p), "--fail-on-blocking"]), 1)
+            p.write_text("好的，以下是改写后的正文：\n他缓缓推开门，微微点头，眼中闪过寒光。", encoding="utf-8")
+            cfg = Path(tmp) / "cfg.toml"
+            cfg.write_text("min_chars = 500\nfail_on_blocking = true\n", encoding="utf-8")
+            code1, _, _ = _run_cli([str(p), "--config", str(cfg)])
+            self.assertEqual(code1, 1)
+            # CLI --min-chars overrides config min_chars; still fails on fail_on_blocking
+            code2, _, err2 = _run_cli([str(p), "--config", str(cfg), "--min-chars", "10"])
+            self.assertEqual(code2, 1)
+            self.assertIn("硬退化阻断", err2)
+            code3, _, _ = _run_cli([str(p), "--no-config", "--min-chars", "10", "--max-ai-density", "5.0"])
+            self.assertEqual(code3, 1)
+
+    def test_empty_input_and_html_escaping(self):
+        r = analyze("   \n\n  ")
+        self.assertEqual(r["chars_excl_whitespace"], 0)
+        self.assertEqual(r["sentences"], 0)
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "xss.txt"
+            html_out = Path(tmp) / "out.html"
+            p.write_text("<script>alert(1)</script>他缓缓推开门，眼神冰冷。", encoding="utf-8")
+            code, _, _ = _run_cli([str(p), "--html", str(html_out), "--no-config"])
+            self.assertEqual(code, 0)
+            rendered = html_out.read_text(encoding="utf-8")
+            self.assertNotIn("<script>alert(1)</script>", rendered)
+            self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", rendered)
 
 
 if __name__ == "__main__":
