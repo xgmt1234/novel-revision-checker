@@ -32,6 +32,48 @@ def _run_cli(argv):
 
 
 class TestNovelCheckCore(unittest.TestCase):
+    def test_spoken_reply_vs_editor_note(self):
+        for line in ("“好的，妈，我明天就回家。”", "如果你需要，我可以帮你搬家。"):
+            self.assertFalse(analyze(line)["blocking_issues"])
+        self.assertEqual(analyze("好的，以下是改写后的正文：")["blocking_issues"][0]["code"], "chat_residue")
+
+    def test_year_forms(self):
+        self.assertIn("1998年", extract_key_numbers("一九九八年"))
+        self.assertIn("2008年", extract_key_numbers("二〇〇八年"))
+        self.assertIn("302室", extract_key_numbers("三〇二室"))
+        self.assertEqual(analyze("二零零八年。", "一九九八年。")["lost_numbers"], ["一九九八年"])
+
+    def test_missing_or_ambiguous_original_is_not_passed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old = Path(tmp) / "old"
+            new = Path(tmp) / "new"
+            old.mkdir()
+            new.mkdir()
+            (new / "ch02.txt").write_text("他在门边等着。", encoding="utf-8")
+            code, out, _ = _run_cli([str(new), "--original-dir", str(old), "--no-config", "--json"])
+            self.assertEqual(code, 1)
+            self.assertEqual(json.loads(out)["summary"]["passed"], 0)
+            # Ambiguous same-chapter candidates in orig_dir must also fail
+            (old / "第02章_甲.txt").write_text("他在门边等着。", encoding="utf-8")
+            (old / "第02章_乙.txt").write_text("他在门边等着。", encoding="utf-8")
+            code2, out2, _ = _run_cli([str(new), "--original-dir", str(old), "--no-config", "--json"])
+            self.assertEqual(code2, 1)
+            p2 = json.loads(out2)
+            self.assertEqual(p2["summary"]["passed"], 0)
+            self.assertIn("候选", p2["chapters"][0]["gate_failures"][0])
+
+    def test_empty_input_cli_modes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            draft, empty = Path(tmp) / "a.txt", Path(tmp) / "empty.txt"
+            draft.write_text("他在门外等她。", encoding="utf-8")
+            empty.write_text("", encoding="utf-8")
+            for a, b in ((draft, empty), (empty, draft)):
+                code, out, _ = _run_cli([str(a), "--original", str(b), "--no-config"])
+                self.assertEqual(code, 1)
+                self.assertNotIn("thorough rewrite", out)
+            code_single, _, _ = _run_cli([str(empty), "--no-config"])
+            self.assertEqual(code_single, 1)
+
     def test_verbatim_rate(self):
         orig = "他推开门走了进去。屋里很安静。她抬起头看着他。"
         rev = "他推开门走了进去。屋里静得能听见呼吸。她抬眼，望向他。"
@@ -267,6 +309,172 @@ class TestNovelCheckCore(unittest.TestCase):
             rendered = html_out.read_text(encoding="utf-8")
             self.assertNotIn("<script>alert(1)</script>", rendered)
             self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", rendered)
+
+    def test_task_modes_and_proofread_relaxes_config_verbatim_gate(self):
+        orig = "一九九八年冬夜，陈屿把旧账本锁进抽屉。窗外的雨一直下到天亮。"
+        r_plain = analyze(orig, orig)
+        self.assertNotIn("task_guidance", r_plain)
+        self.assertEqual(r_plain["display_verdict"], "字面重合 ≥ 50%")
+
+        r_proof = analyze(orig, orig, task="proofread")
+        self.assertEqual(r_proof["task_guidance"]["label"], "校对")
+        self.assertIn("高重合属正常", r_proof["display_verdict"])
+
+        r_polish = analyze(orig, orig, task="polish")
+        self.assertEqual(r_polish["task_guidance"]["label"], "润色")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            o_path = Path(tmp) / "orig.txt"
+            r_path = Path(tmp) / "rev.txt"
+            cfg = Path(tmp) / ".novel-check.toml"
+            o_path.write_text(orig, encoding="utf-8")
+            r_path.write_text(orig, encoding="utf-8")
+            cfg.write_text("max_verbatim_rate = 0.2\nfail_on_blocking = true\n", encoding="utf-8")
+
+            # Proofread mode ignores config-only max_verbatim_rate so high-overlap proofreading passes
+            code_p, out_p, _ = _run_cli([str(r_path), "--original", str(o_path), "--config", str(cfg), "--task", "proofread"])
+            self.assertEqual(code_p, 0)
+            self.assertIn("任务视角 [校对]", out_p)
+            self.assertNotIn("not a real revision", out_p)
+
+            # Rewrite mode enforces config max_verbatim_rate on the exact same high-overlap draft
+            code_rw, out_rw, _ = _run_cli([str(r_path), "--original", str(o_path), "--config", str(cfg), "--task", "rewrite"])
+            self.assertEqual(code_rw, 1)
+            self.assertIn("高重合沿用", out_rw)
+
+            # Explicit CLI --max-verbatim-rate is still respected even in proofread mode
+            code_explicit, _, _ = _run_cli([
+                str(r_path), "--original", str(o_path), "--config", str(cfg),
+                "--task", "proofread", "--max-verbatim-rate", "0.2",
+            ])
+            self.assertEqual(code_explicit, 1)
+
+    def test_fact_review_pairs_role_swap_negation_and_unlocated(self):
+        # 1. Direct verb role swap ("谁借给谁")
+        r_swap = analyze("周伯借给陈屿三万元。", "陈屿借给周伯三万元。")
+        kinds_swap = [p["kind"] for p in r_swap["fact_review_pairs"]]
+        self.assertIn("role_order_swap", kinds_swap)
+        pair0 = next(p for p in r_swap["fact_review_pairs"] if p["kind"] == "role_order_swap")
+        self.assertEqual((pair0["orig_line"], pair0["rev_line"], pair0["status"]), (1, 1, "paired"))
+
+        # 2. Ba-construction role swap ("谁把欠条递给谁")
+        r_ba = analyze("周伯把欠条递给林默。", "林默把欠条递给周伯。")
+        self.assertIn("role_order_swap", [p["kind"] for p in r_ba["fact_review_pairs"]])
+
+        # 3. Negation polarity flip ("没签变签了")
+        r_neg = analyze("陈屿在转让书上签了字。", "陈屿没在转让书上签字。")
+        self.assertIn("negation_flip", [p["kind"] for p in r_neg["fact_review_pairs"]])
+
+        # 4. Benign compounds and subject-pause commas must NOT false-trigger negation_flip
+        r_benign = analyze(
+            "陈屿盯着账本，轻轻叹了口气，离开了众人，走向以后的路。",
+            "陈屿看着账本，不禁叹了口气，告别了别人，走向未来的路。",
+        )
+        self.assertNotIn("negation_flip", [p["kind"] for p in r_benign["fact_review_pairs"]])
+        r_comma_pause = analyze(
+            "周伯把声音压成一条线，“账册早让当年的火吞干净了，第七层暗格的铜钥匙，早就不在永安当铺。”",
+            "周伯压低声音，“那份旧账早就封存了，第七层暗格的铜钥匙也不在我手里。”",
+        )
+        self.assertNotIn("negation_flip", [p["kind"] for p in r_comma_pause["fact_review_pairs"]])
+        r_multi_clause_flip = analyze(
+            "临别时，陈屿在店铺转让书上签了字，随后独自推门走进风雪里。",
+            "临走前，陈屿没在店铺转让书上签字，只把铜钥匙留给苏晴保管。",
+        )
+        self.assertIn("negation_flip", [p["kind"] for p in r_multi_clause_flip["fact_review_pairs"]])
+
+        # 5. Altered year paired + completely deleted sentence marked as unlocated ("待定位")
+        orig_multi = "一九九八年冬夜，陈屿站在当铺门口。\n独孤剑把九万八千两银票藏进暗格。"
+        rev_multi = "二零零八年冬夜，陈屿站在当铺门口。\n天亮后码头上满是挑担货郎。"
+        r_multi = analyze(rev_multi, orig_multi, keep_terms=["独孤剑"])
+        by_line = {(p["kind"], p["orig_line"]): p for p in r_multi["fact_review_pairs"]}
+        self.assertEqual(by_line[("number_change", 1)]["rev_line"], 1)
+        self.assertEqual(by_line[("entity_missing", 2)]["status"], "unlocated")
+        self.assertIsNone(by_line[("entity_missing", 2)]["rev_line"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            o_p, r_p, h_p = Path(tmp) / "o.txt", Path(tmp) / "r.txt", Path(tmp) / "rep.html"
+            o_p.write_text(orig_multi, encoding="utf-8")
+            r_p.write_text(rev_multi, encoding="utf-8")
+            code, out, _ = _run_cli([str(r_p), "--original", str(o_p), "--keep-terms", "独孤剑", "--html", str(h_p), "--no-config"])
+            self.assertEqual(code, 0)
+            self.assertIn("改稿待定位", out)
+            html_txt = h_p.read_text(encoding="utf-8")
+            self.assertIn("关键事实与变更并排复核", html_txt)
+            self.assertIn("待定位", html_txt)
+
+    def test_feedback_summary_zero_manuscript_leakage(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            secret_dir = Path(tmp) / "绝密书名目录"
+            secret_dir.mkdir()
+            orig_p = secret_dir / "绝密原稿_第99章.txt"
+            rev_p = secret_dir / "绝密改稿_第99章.txt"
+            wl_p = secret_dir / "私密词表.txt"
+            orig_p.write_text("青龙山庄绝密剧情里，独孤求败特制名没签下98765两银票。", encoding="utf-8")
+            rev_p.write_text("青龙山庄绝密剧情里，独孤求败特制名签下了88888两银票，内部暗语扫码。", encoding="utf-8")
+            wl_p.write_text("私密分类:内部暗语扫码\n", encoding="utf-8")
+
+            code, out, err = _run_cli([
+                str(rev_p), "--original", str(orig_p), "--wordlist", str(wl_p),
+                "--keep-terms", "独孤求败特制名", "--task", "rewrite",
+                "--max-verbatim-rate", "0.2", "--feedback-summary", "--no-config",
+            ])
+            self.assertEqual(code, 1)
+            self.assertIn("[novel-revision-checker 脱敏反馈摘要]", out)
+            self.assertIn("gates=[max_verbatim_rate]", out)
+            self.assertIn("wordlist_hits=1(L1)", out)
+            combined = out + "\n" + err
+            for canary in (
+                "绝密书名目录", "绝密原稿", "绝密改稿", "第99章",
+                "青龙山庄", "独孤求败特制名", "98765", "88888",
+                "私密分类", "内部暗语扫码",
+            ):
+                self.assertNotIn(canary, combined)
+
+    def test_missing_builtin_wordlist_errors_cleanly(self):
+        import novel_check
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "ch.txt"
+            p.write_text("他在门边等着。", encoding="utf-8")
+            orig_wl = novel_check.DEFAULT_WORDLIST
+            try:
+                novel_check.DEFAULT_WORDLIST = Path(tmp) / "nonexistent_wordlist.json"
+                code, _, err = _run_cli([str(p), "--builtin-wordlist", "--no-config"])
+                self.assertEqual(code, 2)
+                self.assertIn("内置词表缺失", err)
+            finally:
+                novel_check.DEFAULT_WORDLIST = orig_wl
+
+    def test_web_js_engine_parity_and_capabilities(self):
+        import shutil
+        import subprocess
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("Node.js not available")
+        repo = Path(__file__).parent.parent
+        html_path = repo / "docs" / "index.html"
+        js = r"""
+const fs = require("node:fs"), vm = require("node:vm"), assert = require("node:assert");
+const html = fs.readFileSync(process.argv[1], "utf8");
+const src = html.split("<script>")[1].split("</script>")[0];
+const cut = src.indexOf('bindFile("origFile"');
+assert(cut > 0, "missing bindFile boundary");
+vm.runInNewContext(src.slice(0, cut) + `
+  const rFact = analyzeWeb(DEMO_FACT_REV, DEMO_FACT_ORIG, 0.85, ["陈屿","周伯","苏晴"], { task: "polish" });
+  const kinds = rFact.factReviewPairs.map(p => p.kind);
+  for (const k of ["number_change", "role_order_swap", "negation_flip", "entity_missing"]) {
+    assert(kinds.includes(k), "missing " + k);
+  }
+  const rProof = analyzeWeb(DEMO_ORIG, DEMO_ORIG, 0.85, [], { task: "proofread" });
+  assert(rProof.verdict.includes("高重合属正常"));
+  const rSec = analyzeWeb("青龙山庄里独孤求败特制名签了88888两。", "青龙山庄里独孤求败特制名没签98765两。", 0.85, ["独孤求败特制名"], { task: "rewrite" });
+  const fb = buildFeedbackSummaryWeb(rSec);
+  for (const c of ["青龙山庄", "独孤求败特制名", "88888", "98765"]) {
+    assert(!fb.includes(c), "leaked " + c);
+  }
+`, { assert });
+"""
+        proc = subprocess.run([node, "-e", js, str(html_path)], capture_output=True, text=True, check=False)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
 
 
 if __name__ == "__main__":
