@@ -854,7 +854,19 @@ def render_html_report(items: list) -> str:
     )
 
 
+def _configure_stdio() -> None:
+    """Ensure UTF-8 output on Windows consoles (avoids cp1252 UnicodeEncodeError)."""
+    for stream in (sys.stdout, sys.stderr):
+        reconf = getattr(stream, "reconfigure", None)
+        if reconf:
+            try:
+                reconf(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
 def main(argv=None) -> int:
+    _configure_stdio()
     ap = argparse.ArgumentParser(description="Chinese web-novel revision QA (zero dependencies)")
     ap.add_argument("revised", nargs="+", help="revised chapter file(s) or directory")
     ap.add_argument("--original", help="original chapter file (for single-chapter mode)")
